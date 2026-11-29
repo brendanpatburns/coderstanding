@@ -193,7 +193,7 @@ def test_cli_progress_since_last_scan(app, capsys):
 
 def test_cli_progress_spec(app, capsys):
     main(["set", "t", "a.Alpha#run", "tags=proven", "--by", "proof"])
-    main(["spec", "t", "--add", "Alpha work", "--links", "Alpha"])
+    main(["spec", "t", "--add", "Alpha work", "--links", "Alpha", "--by", "sam"])
     capsys.readouterr()
     spec_id = next(p.stem for p in (app.data / "specs").glob("*.md"))
     main(["progress", "t", "--spec", spec_id])

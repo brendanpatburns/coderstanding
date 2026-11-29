@@ -39,6 +39,7 @@ package; `coderstanding <command> --help` lists every option.
 | context to paste into another agent | `brief <app> <targets...>` |
 | what the user sees in the viewer | `view <app> --level N [--focus A A>B A#f] [--domain D]` |
 | the plan, the user's notes | `specs <app>`, `memos <app>` |
+| what the program does, line by line (approved or not, built, tested) | `specs <app> --lines` |
 | how a flow works | `tours <app>`, `tour <app> <id>` |
 | problems | `warnings <app>` |
 | why classes look unconnected | `diagnose <app> [--examples]` |
@@ -90,6 +91,48 @@ package; `coderstanding <command> --help` lists every option.
   drafts the user accepts in the viewer; a field the user filled in is kept (`kept your stage`):
   tell the user instead. `--by NAME` writes as that person (only when asked). When you finish a
   feature, move its spec to `review` (or `implemented` when the user said so).
+- Behaviour lines (the Specs tab): a spec says *what* the program does, never how, one behaviour
+  per line, so another builder in any language makes the same program. `specs <app> --lines`
+  prints every line: `l3 ✓ WHEN you tap Reset → time goes back [tested]` (`✓` approved, `~` your
+  draft waiting, `?` the user's draft; then reality: no code / planned / built / tested, and
+  flags: over complex, wordy, that's how, stale, recheck, conflict), plus rules (true everywhere,
+  named in lines as `[[Rule title]]`) and the glossary (`[[word]]`). Keywords: WHEN (an event),
+  WHILE (a state), IF (something goes wrong), WHERE (an optional feature), ALWAYS. Keep lines short:
+  at most 2 conditions in the trigger, about 20 words, no implementation words (database, API,
+  modal, localStorage ...); say what a person sees or gets.
+- Writing lines: every spec change you make goes into a Draft spec branch; main (the approved
+  specs) changes only when the user merges. `spec <app> <id> --line "WHEN x → y" [--line-links A#f]
+  [--why "found in A#f"]` adds a line, `--line-id l3 --line-text "..."` or `--suggest "WHEN a → b"`
+  (several = a split) `--why "..."` rewords one, `--line-id l3 --suggest-remove --why "reason"`
+  removes one (a whole spec / rule / word: `spec <app> <id> --suggest-remove --why "reason"`), and
+  `spec <app> --add "Title" [--parent id] [--links A] [--text ...]` / `term <app> --add "word"
+  --text "..."` adds a card, `spec <app> <id> --set title="..." [--text "..."]` rewords its title and why: each becomes a draft edit in the branch named with `--branch ID|TITLE`
+  (else a new one; printed). A change to something an open branch already edits always goes into
+  that branch. On main you only `--ask "question"` when unsure (never guess), `--conflict
+  "contradicts rule X"`, link code with `--line-links` (alone; it shows built / tested and goes
+  stale when the code changes) and `--still-true` after checking a stale line. You never delete on
+  main: `--delete-line` (or a card's `--delete`) drops only your own branch edit on that line (or the
+  add edit `--line-id e2 --branch ID`, or your new card). Found code no line covers? Add a line with
+  `--why` saying where. Rules: `spec-rule <app> --add "Danger asks first"` then lines.
+- What did a branch change in the structure? `coderstanding diff <app> --branch <name>` (or `--repo <worktree>`; `--base main`, `--all`): classes, links, spec lines and tests changed against main, summary line first. The branch must be checked out as a worktree.
+- Spec branches (DESIGN 7h "Spec branches") by hand: `branch <app> --new "What changes" --why
+  "..."`, then edits on it: `branch <app> <id>
+  --change SPEC --line-id l3 --to "WHEN x → y"`, `--add SPEC --line "..." [--after l3]`, `--remove
+  SPEC --line-id l4`, `--build SPEC[:l2]` (approved lines not built yet), `--new-spec / --new-word`.
+  `--change-card SPEC --to "New title" [--text "new why"]`.
+  Main stays as it is until the user merges. Only the user marks a branch Ready; you add only to
+  Draft branches. You merge only when a person asked you to with a merge comment (Ask AI to merge,
+  `want: merge`): `branch <app> <id> --merge --asked <that comment id>` (refused with open items:
+  reply with what is left).
+- Spec comments (`comments <app>`, group "For the AI"): a Remove or Change comment always gets a
+  branch that does it, never "I can't": `branch <app> --new "Title" --from-comment ID` opens it (or
+  joins the open branch that already edits that line) and posts your reply with the branch link by
+  itself; then add the edit and fix the code in a worktree. The thread resolves when the branch
+  merges. A comment on a branch: rework your own edits there (`--edit-id E --to`, `--drop-edit E`,
+  `--add`, a split with `spec ... --suggest "a" "b" --branch ID`), then reply with what changed. To build a batch: `branch <app> --brief BATCH`, then link the code
+  (`--code-branch NAME` or `--code-worktree PATH`) and the new lines' code (`--edit-id e2 --links
+  A#f`), add tests, and tell the user it is ready to review. After merging a linked code branch into
+  main, mark it: `branch <app> <id> --code-merged` (Merge then skips the question).
 - After changing a class, `coderstanding tests <app> <name>` lists the test files to run
   (`--deep` adds the tests of its direct users); `tests <app> --diff [REF]` does it for the git diff (REF default: merge base with main; uncommitted included) and lists changed units with no test (per changed function its direct tests, else its class's; dependents' tests only if a def line changed; `many tests reach` = run `impact` for those; it prints every test file, never "+N more"; also tests that quote a CLI command whose runner (`run_<command>`) sits above the changed function in its callers, an `e2e:` line with `node tests/e2e/run.mjs --only ...` when viewer code changed, and `tour steps over this code (may go stale)`, which `impact` prints too). Tests are hidden in graph/zoom/node unless
   `--tests`.

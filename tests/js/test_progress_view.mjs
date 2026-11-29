@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 globalThis.esc = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");  // app.js's, at call time
+globalThis.NewestLoader = createRequire(import.meta.url)("../../viewer/newest_loader.js");  // a script loaded before it in the page
 const P = createRequire(import.meta.url)("../../viewer/progress_view.js");
 
 test("percentText: rounds down below 100, so only all done reads 100%", () => {

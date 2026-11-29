@@ -20,3 +20,13 @@ def test_broken_hosted_json_means_none(tmp_path, monkeypatch):
     assert userconfig.hosted_origin() is None
     (tmp_path / "hosted.json").write_text("[1]")
     assert userconfig.hosted_origin() is None
+
+
+def test_setting_reads_settings_json_with_a_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(userconfig, "config_dir", lambda: tmp_path)
+    assert userconfig.setting("auto_sync", False) is False  # no file: the default (off)
+    (tmp_path / "settings.json").write_text('{"auto_sync": true}')
+    assert userconfig.setting("auto_sync", False) is True
+    assert userconfig.setting("auto_sync_token_file") is None
+    (tmp_path / "settings.json").write_text("not json")
+    assert userconfig.setting("auto_sync", False) is False

@@ -1,5 +1,5 @@
 // End-to-end viewer checks in real headless Chromium (DevTools protocol, real mouse and keys).
-// Run: node tests/e2e/run.mjs [--keep] [--step NAME-PART] [--only WORDS] [--shots DIR] [--app REPO --app-data DIR]
+// Run: node tests/e2e/run.mjs [--keep] [--step NAME-PART] [--only WORDS] [--shard K/N] [--shots DIR] [--app REPO --app-data DIR]
 // --only runs just the checks whose name contains any of WORDS (repeatable or comma-separated,
 // case-insensitive), e.g. --only "tours,specs". --step takes one exact name part (no comma split).
 // Every check starts from resetPage() (cleared storage, fresh load, deepest level) and builds what it
@@ -23,10 +23,13 @@ const repo = resolve(here, "../..");
 const cli = join(repo, "bin", "coderstanding");
 const fixture = join(here, "fixture");
 const args = process.argv.slice(2);
+const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 const onlyStep = args.includes("--step") ? args[args.indexOf("--step") + 1] : null;
 // --only a,b --only c: every value of every --only, split on commas, lowercased
 const onlyWords = args.flatMap((arg, i) => (arg === "--only" ? (args[i + 1] ?? "").split(",") : []))
   .map((word) => word.trim().toLowerCase()).filter(Boolean);
+// --shard K/N: run every Nth check starting at the Kth, so N runs side by side (own server, browser and data folder each) cover all checks
+const [shardIndex, shardCount] = (option("--shard") ?? "1/1").split("/").map(Number);
 const shots = args.includes("--shots") ? args[args.indexOf("--shots") + 1] : join(homedir(), "Downloads", "coderstanding-wip");
 const data = mkdtempSync(join(tmpdir(), "coderstanding-e2e-data-"));
 const results = [];
@@ -54,8 +57,6 @@ function startShell(port, helper) {
   });
   return new Promise((ok) => server.listen(port, "127.0.0.1", () => ok(server)));
 }
-
-const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 
 async function startServer(port, app = fixture, dataDir = data, serveArgs = ["serve", app, "--data", dataDir], env = isolated) {
   env = { ...process.env, ...env };  // never the real registry or data home
@@ -245,17 +246,21 @@ async function main() {
     await sleep(250);
     await page.waitFor(`__qa.showing().includes(${JSON.stringify(name)})`, { what: `details of ${name}` });
   }
-  async function step(name, fn) {
+  let stepNumber = 0;
+  // everyShard: for checks of the whole run (requests, console errors), which each shard must make of its own steps
+  async function step(name, fn, { everyShard = false } = {}) {
+    if (!everyShard && (stepNumber++ % shardCount) + 1 !== shardIndex) return;  // --shard: another run takes this one
     if (onlyStep && !name.includes(onlyStep)) return;  // --step <part of a name>: run just that one
     if (onlyWords.length && !onlyWords.some((word) => name.toLowerCase().includes(word))) return;  // --only
     const before = errorsBefore().length;
+    const started = Date.now();
     try {
       await resetPage();
       await fn();
       const errs = errorsBefore().slice(before);
       assert(!errs.length, `console errors: ${errs.join(" | ")}`);
       results.push({ name, ok: true });
-      console.log(`ok   ${name}`);
+      console.log(`ok   ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
     } catch (error) {
       results.push({ name, ok: false, error: error.message });
       console.log(`FAIL ${name}: ${error.message}`);
@@ -294,6 +299,32 @@ async function main() {
       await page.clickOn("#levelsReset");  // later steps add deeper classes: no saved count may clamp them
       await page.waitFor("!document.getElementById('rulerCols').textContent.includes('Zebra')", { what: "names reset" });
       await setLevel("End");  // the steps after this one expect the deepest level
+    });
+
+    await step("depth ruler: two quick level clicks, the older answer arriving last does not redraw the map", async () => {
+      const count = () => page.eval("cy.nodes().length");
+      const columns = await page.eval("[...document.querySelectorAll('#rulerCols .rcol:not(:disabled)')].map((c) => c.dataset.level)");
+      const [lowest, deepest] = [columns[0], columns.at(-1)];
+      await setLevel("End");
+      const high = await count();
+      // Delay the lowest level's map request (it sends "lines"; the ruler's counts do not): its answer arrives last.
+      await page.eval(`(() => {
+        const real = window.fetch; window.__realFetch = real;
+        const isLowestMap = (url) => { const u = new URL(String(url), location.href);
+          return u.pathname.endsWith("/api/view") && u.searchParams.has("lines") && u.searchParams.get("level") === "${lowest}"; };
+        window.fetch = (url, ...rest) => isLowestMap(url)
+          ? new Promise((resolve) => setTimeout(resolve, 600)).then(() => real(url, ...rest)) : real(url, ...rest);
+        return true; })()`);
+      try {
+        await page.clickOn(`#rulerCols .rcol[data-level="${lowest}"]`);
+        await new Promise((resolve) => setTimeout(resolve, 200));  // past setLevel's 60 ms wait: two requests, not one
+        await page.clickOn(`#rulerCols .rcol[data-level="${deepest}"]`);
+        await new Promise((resolve) => setTimeout(resolve, 1200));  // past the delayed answer
+      } finally {
+        await page.eval("window.fetch = window.__realFetch, true");
+      }
+      await settle();
+      assert(await count() === high, `the newest level's map stays (${await count()} classes, wanted ${high})`);
     });
 
     await step("All types / Concrete", async () => {
@@ -1130,6 +1161,486 @@ async function main() {
       assert(specFile("game") === null && !/parent:/.test(specFile("player")), "deleted; its child moved to the top");
     });
 
+    // ---------- Specs tab: the AI's removal requests ----------
+    await step("Specs tab: a removal request shows Remove / Keep; Remove deletes, Keep keeps; bulk approval never removes", async () => {
+      const files = {
+        "specs/pantry.md": "---\nid: pantry\ntitle: Pantry\nby: sam\nremove: Merged into the kitchen\n---\nStore food.\n\n"
+          + "- WHEN you open the door → the light turns on <!-- {id: l1, by: sam, remove: true, why: \"The fridge does this, not the pantry\"} -->\n"
+          + "- WHEN you close the door → the light turns off <!-- {id: l2, by: sam, remove: true, why: \"Same reason\"} -->\n"
+          + "- WHILE it is full → nothing more fits <!-- {id: l3, by: claude, ai: true} -->\n",
+        "glossary/shelf.md": "---\nid: shelf\ntitle: shelf\nby: sam\nremove: Nobody uses the word\n---\nWhere things sit.\n",
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(data, rel.split("/")[0]), { recursive: true });
+        writeFileSync(join(data, rel), text);
+      }
+      const line = (id) => `.sp-line[data-card="pantry"][data-line="${id}"]`;
+      const text = (sel) => page.eval(`document.querySelector(${JSON.stringify(sel)})?.textContent || ""`);
+      try {
+        await open("tab=specs");
+        await page.waitFor("document.querySelector('#spOutline [data-key=\"specs/pantry\"]')", { what: "specs outline" });
+        await page.clickOn('#spOutline [data-key="specs/pantry"]');
+        await page.waitFor(`document.querySelector('${line("l1")}')`, { what: "pantry in the reader" });
+        assert(/AI asks to remove this/.test(await text(`${line("l1")} .sp-f.idea`)), "a quiet removal pill on the line");
+        assert(/1 removal|3 removals/.test(await text("#spSummary")) || /removals? asked/.test(await text("#spSummary")), `summary counts removals: ${await text("#spSummary")}`);
+        assert(await page.eval(`!document.querySelector('${line("l1")} .sp-approve')`), "no plain Approve on a removal request");
+        await page.clickOn(`${line("l1")} .sp-f.idea`);
+        await page.waitFor(`/fridge does this/.test(document.querySelector('${line("l1")} .sp-note')?.textContent || "")`, { what: "the reason" });
+        if (process.env.CODERSTANDING_E2E_SHOT) await page.screenshot(process.env.CODERSTANDING_E2E_SHOT);
+        await page.clickOn(`${line("l1")} .sp-note [data-act="line-approve"]`);  // Remove
+        await page.waitFor(`!document.querySelector('${line("l1")}')`, { what: "line removed" });
+        assert(!/id: l1/.test(specFile("pantry")), "removed line gone from the file");
+        await page.clickOn(`${line("l2")} .sp-f.idea`);
+        await page.clickOn(`${line("l2")} .sp-note [data-act="line-reject"]`);  // Keep
+        await page.waitFor(`document.querySelector('${line("l2")}') && !document.querySelector('${line("l2")} .sp-f.idea')`, { what: "line kept" });
+        assert(/id: l2/.test(specFile("pantry")) && !/remove:/.test(specFile("pantry").split("\n").filter((r) => /id: l2/.test(r)).join()), "kept line, request dropped");
+        // bulk: Approve all drafts approves the AI line but never removes the spec
+        await page.clickOn('.sp-spec[data-key="specs/pantry"] > .sp-shead .sp-dots');
+        await page.waitFor("document.querySelector('.sp-menu [data-act=\"branch\"]')", { what: "spec menu" });
+        await page.clickOn('.sp-menu [data-act="branch"]');
+        await page.waitFor(`!document.querySelector('${line("l3")} .sp-mark.ai')`, { what: "drafts approved" });
+        assert(specFile("pantry") !== null && /remove: Merged/.test(specFile("pantry")), "bulk approval left the removal request");
+        await page.clickOn('.sp-spec[data-key="specs/pantry"] .sp-f.idea[data-act="node-open"]');
+        await page.waitFor("/Merged into the kitchen/.test(document.querySelector('.sp-spec[data-key=\"specs/pantry\"] .sp-note')?.textContent || '')", { what: "spec removal note" });
+        await page.clickOn('.sp-spec[data-key="specs/pantry"] .sp-note [data-act="node-keep"]');
+        await page.waitFor("!document.querySelector('.sp-spec[data-key=\"specs/pantry\"] .sp-f.idea')", { what: "spec kept" });
+        assert(specFile("pantry") !== null && !/remove: Merged/.test(specFile("pantry")), "kept spec, request dropped");
+        await page.clickOn('#spOutline [data-key="@glossary"]');
+        await page.waitFor("/Nobody uses the word/.test(document.getElementById('spView').textContent)", { what: "word removal note" });
+        await page.clickOn('#spView .sp-note [data-act="node-remove"]');
+        await page.waitFor("!/shelf/.test(document.getElementById('spView').textContent)", { what: "word removed" });
+        assert(specFile("shelf", "glossary") === null, "word deleted");
+      } finally {
+        for (const rel of Object.keys(files)) rmSync(join(data, rel), { force: true });
+      }
+    });
+
+    // ---------- Specs tab: behaviour lines (DESIGN 7h) ----------
+    await step("Specs tab: outline + reader, quiet flags, … menus, rewording, answer, approve one, add a line, Details, pin, needs-me, narrow", async () => {
+      const files = {
+        "specs/kitchen.md": "---\nid: kitchen\ntitle: Kitchen\nby: sam\n---\nCook things.\n\n"
+          + "- WHEN the game starts → the player appears <!-- {id: l1, by: sam, links: [Player#spawn]} -->\n"
+          + "- IF the player is hit and down or out unless shielded → it ends <!-- {id: l2, by: sam, suggest: [\"IF health reaches zero → it ends\", \"WHILE shielded → hits do nothing\"]} -->\n"
+          + "- WHEN it ends → show the scores <!-- {id: l3, by: claude, ai: true, ask: \"How many?\"} -->\n"
+          + "- WHILE paused → nothing moves <!-- {id: l4, by: claude, ai: true} -->\n",
+        "rules/danger.md": "---\nid: danger\ntitle: Danger asks first\nby: sam\n---\n\n- ALWAYS deleting asks first\n",
+        "glossary/health.md": "---\nid: health\ntitle: health\nby: claude\nai: true\n---\nHits left.\n",
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(data, rel.split("/")[0]), { recursive: true });
+        writeFileSync(join(data, rel), text);
+      }
+      const line = (id) => `.sp-line[data-card="kitchen"][data-line="${id}"]`;
+      const text = (sel) => page.eval(`document.querySelector(${JSON.stringify(sel)})?.textContent || ""`);
+      const menuItem = async (opener, act) => {
+        await page.clickOn(opener);
+        await page.waitFor(`document.querySelector('.sp-menu [data-act="${act}"]')`, { what: `menu item ${act}` });
+        await page.clickOn(`.sp-menu [data-act="${act}"]`);
+      };
+      try {
+        await open("tab=specs");
+        await page.waitFor("!document.getElementById('tabSpecs').hidden && document.querySelector('#spOutline [data-key=\"specs/kitchen\"]')", { what: "specs outline" });
+        await page.clickOn('#spOutline [data-key="specs/kitchen"]');
+        await page.waitFor(`document.querySelector('${line("l1")}')`, { what: "kitchen in the reader" });
+        assert(await page.eval("document.querySelector('#spOutline a.sel').dataset.key === 'specs/kitchen' && document.querySelectorAll('#spView .sp-spec[data-d=\"0\"]').length === 1"), "one branch in the reader, picked in the outline");
+        assert(await page.eval("document.querySelector('#spOutline [data-key=\"specs/kitchen\"] .sp-f.crit')"), "the outline rolls up the worst flag");
+        assert(/Over complex/.test(await text(`${line("l2")} .sp-f.crit`)) && /Question for you/.test(await text(`${line("l3")} .sp-f.ask`)), "must-fix and question pills");
+        assert(!/tested|no code/.test(await text(line("l1"))), "code state stays out of the line");
+        assert(/\d+ lines.*approved.*wait for you.*question.*must fix/.test(await text("#spSummary")), `one-sentence summary: ${await text("#spSummary")}`);
+        assert(await page.eval(`document.querySelector('${line("l3")} .sp-approve').disabled`), "an open question blocks approving");
+        // the rewording: open it from its flag, accept it (a split)
+        await page.clickOn(`${line("l2")} .sp-f.idea`);
+        await page.clickOn(`${line("l2")} .sp-note [data-act="line-approve"]`);
+        await page.waitFor(`document.querySelector('.sp-line[data-card="kitchen"][data-line="l5"]')`, { what: "split into two lines" });
+        assert(/- IF health reaches zero → it ends <!-- \{id: l2/.test(specFile("kitchen")) && /- WHILE shielded → hits do nothing <!-- \{id: l5/.test(specFile("kitchen")), `split stored:\n${specFile("kitchen")}`);
+        // answer the question from its pill
+        await page.clickOn(`${line("l3")} .sp-f.ask`);
+        await page.waitFor(`document.activeElement?.closest('${line("l3")} form[data-form="answer"]')`, { what: "answer field focused" });
+        await page.type("Ten");
+        await page.key("Enter");
+        await page.waitFor(`!document.querySelector('${line("l3")} .sp-f.ask')`, { what: "question answered" });
+        assert(/answer: Ten/.test(specFile("kitchen")), "answer stored");
+        // Details modal: approval, code state, tests, links with Show in graph
+        await menuItem(`${line("l1")} .sp-dots`, "line-details");
+        await page.waitFor("document.getElementById('spDialog').open", { what: "details modal" });
+        const details = await text("#spDialog");
+        assert(/Approved/.test(details) && /Built and tested/.test(details) && /Player#spawn/.test(details) && /l1/.test(details), `details hold the extras: ${details}`);
+        await page.key("Escape");
+        await page.waitFor("!document.getElementById('spDialog').open", { what: "modal closed" });
+        // "Only what needs me" hides approved lines with no flags
+        await page.clickOn("#spNeed");
+        await page.waitFor(`!document.querySelector('${line("l1")}') && document.querySelector('${line("l4")}')`, { what: "needs-me filter" });
+        await page.clickOn("#spNeed");
+        await page.waitFor(`document.querySelector('${line("l1")}')`, { what: "filter off" });
+        // main has no "approve every AI edit": AI edits wait in branches; an old AI draft is approved one by one
+        await page.clickOn('[data-menu="page"]');
+        await page.waitFor("document.querySelector('.sp-menu [data-act=\"limits\"]')", { what: "page menu" });
+        assert(!(await page.eval("document.querySelector('.sp-menu [data-act=\"approve-quick\"]')")), "no bulk AI approval on main");
+        await page.key("Escape");
+        await page.clickOn(`${line("l4")} .sp-approve`);
+        await page.waitFor(`!document.querySelector('${line("l4")} .sp-approve')`, { what: "old AI draft approved" });
+        assert(/\{id: l4, by: claude\}/.test(specFile("kitchen")), `approval stored:\n${specFile("kitchen")}`);
+        // spec menu: add a line
+        await menuItem('.sp-spec[data-key="specs/kitchen"] > .sp-shead .sp-dots', "add-line");
+        await page.waitFor("document.activeElement?.id === 'spAdd-specs-kitchen'", { what: "add-line field" });
+        await page.type("the oven is hot → the light is red");
+        await page.key("Enter");
+        await page.waitFor(`/the oven is hot/.test(document.querySelector('.sp-line[data-card="kitchen"][data-line="l6"]')?.textContent || "")`, { what: "added line" });
+        assert(/- WHEN the oven is hot → the light is red <!-- \{id: l6, by: /.test(specFile("kitchen")), `added line stored:\n${specFile("kitchen")}`);
+        await menuItem(`${line("l6")} .sp-dots`, "ask-delete");
+        await page.waitFor(`/Delete this line/.test(document.querySelector('.sp-menu')?.textContent || "")`, { what: "delete confirm in the menu" });
+        await page.clickOn('.sp-menu [data-act="line-delete"]');
+        await page.waitFor(`!document.querySelector('${line("l6")}')`, { what: "line deleted" });
+        // rules and glossary are their own branches
+        await page.clickOn('#spOutline [data-key="@rules"]');
+        await page.waitFor("/Danger asks first/.test(document.getElementById('spView').textContent)", { what: "rules" });
+        await page.clickOn('#spOutline [data-key="@glossary"]');
+        await page.waitFor("/Hits left/.test(document.getElementById('spView').textContent)", { what: "glossary" });
+        // pin headers: on by default (sticky), off is remembered
+        assert(await page.eval("document.getElementById('spReader').classList.contains('pin') && document.getElementById('spPin').checked"), "pin headers on by default");
+        await page.clickOn(".sp-switch");
+        assert(await page.eval("!document.getElementById('spReader').classList.contains('pin') && localStorage.getItem('coderstanding.specs.pin') === '0'"), "pin off, remembered");
+        await page.clickOn(".sp-switch");
+        // narrow: the outline becomes a dropdown
+        await page.conn.send("Emulation.setDeviceMetricsOverride", { width: 400, height: 860, deviceScaleFactor: 1, mobile: false });
+        await page.waitFor("getComputedStyle(document.getElementById('spOutline')).display === 'none' && getComputedStyle(document.getElementById('spPick')).display !== 'none'", { what: "outline dropdown at 400px" });
+        await page.eval("(() => { const pick = document.getElementById('spPick'); pick.value = 'specs/kitchen'; pick.dispatchEvent(new Event('change')); })()");
+        await page.waitFor(`document.querySelector('${line("l1")}')`, { what: "picked from the dropdown" });
+        assert(await page.eval("document.getElementById('spView').scrollWidth <= document.getElementById('spView').clientWidth + 1"), "nothing wider than the reader at 400px");
+        await page.conn.send("Emulation.setDeviceMetricsOverride", { width: 1780, height: 1000, deviceScaleFactor: 1, mobile: false });
+        // Copy address: a location ref (never the text) for a line, a spec, a rule and a word
+        await page.grantClipboard(base.slice(0, -1));
+        for (const [opener, ref] of [[`${line("l2")} .sp-dots`, "@fixture spec kitchen l2"], ['.sp-spec[data-key="specs/kitchen"] > .sp-shead .sp-dots', "@fixture spec kitchen"]]) {
+          await menuItem(opener, "copy-address");
+          await page.waitFor(`navigator.clipboard.readText().then((t) => t === ${JSON.stringify(ref)})`, { what: `clipboard holds ${ref}` });
+          await page.waitFor(`(document.querySelector('.sp-toast, #spToast')?.textContent || "").endsWith(${JSON.stringify(`Copied address: ${ref}`)})`, { what: "copied address toast" });
+          assert(await page.eval("!document.querySelector('.sp-menu')"), "the menu closes");
+        }
+        // line menu: Show in graph
+        await menuItem(`${line("l1")} .sp-dots`, "show-graph");
+        await page.waitFor("!document.getElementById('tabGraph').hidden && (state.focus || []).some((id) => id.endsWith('#spawn'))", { what: "graph focused on the line's code" });
+        await settle();
+      } finally {
+        await page.conn.send("Emulation.setDeviceMetricsOverride", { width: 1780, height: 1000, deviceScaleFactor: 1, mobile: false });
+        for (const rel of Object.keys(files)) rmSync(join(data, rel), { force: true });
+      }
+    });
+
+    await step("Specs tab: collapse one card, collapse / expand all, remembered after reload, tree click expands, search opens", async () => {
+      const files = {
+        "specs/kitchen.md": "---\nid: kitchen\ntitle: Kitchen\nby: sam\n---\nCook things.\n\n- WHEN the game starts → the player appears <!-- {id: l1, by: sam} -->\n- WHILE paused → nothing moves <!-- {id: l2, by: claude, ai: true} -->\n",
+        "specs/oven.md": "---\nid: oven\ntitle: Oven\nby: sam\nparent: kitchen\n---\nHeat.\n\n- WHEN you set a heat → it warms <!-- {id: l1, by: sam} -->\n",
+        "glossary/health.md": "---\nid: health\ntitle: health\nby: sam\n---\nHits left.\n",
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(data, rel.split("/")[0]), { recursive: true });
+        writeFileSync(join(data, rel), text);
+      }
+      const card = (key) => `.sp-spec[data-fold="${key}"]`;
+      const folded = (key) => page.eval(`document.querySelector('${card(key)}')?.classList.contains('folded')`);
+      const shown = (sel) => page.eval(`(() => { const el = document.querySelector('${sel}'); return !!el && getComputedStyle(el).display !== 'none'; })()`);
+      const menuItem = async (opener, act) => {
+        await page.clickOn(opener);
+        await page.waitFor(`document.querySelector('.sp-menu [data-act="${act}"]')`, { what: `menu item ${act}` });
+        await page.clickOn(`.sp-menu [data-act="${act}"]`);
+      };
+      const search = (value) => page.eval(`(() => { const box = document.getElementById('spSearch'); box.value = ${JSON.stringify(value)}; box.dispatchEvent(new Event('input')); })()`);
+      const openKitchen = async () => {
+        await open("tab=specs");
+        await page.waitFor("document.querySelector('#spOutline [data-key=\"specs/kitchen\"]')", { what: "specs outline" });
+        await page.clickOn('#spOutline [data-key="specs/kitchen"]');
+        await page.waitFor(`document.querySelector('${card("specs/oven")}')`, { what: "kitchen with its oven" });
+      };
+      try {
+        await openKitchen();
+        assert(!await folded("specs/oven") && await shown(`${card("specs/oven")} .sp-lines`), "cards start open");
+        // the chevron folds one card (header stays); clicking the title row opens it again
+        await page.clickOn(`${card("specs/oven")} > .sp-shead .sp-fold`);
+        assert(await folded("specs/oven") && !await shown(`${card("specs/oven")} .sp-lines`), "chevron folds the card");
+        assert(await page.eval(`document.querySelector('${card("specs/oven")} > .sp-shead .sp-fold').getAttribute('aria-expanded') === 'false'`), "aria-expanded is false when folded");
+        assert(/1 line/.test(await page.eval(`document.querySelector('${card("specs/oven")} > .sp-shead .sp-fold-state').textContent`)), "a quiet summary in the header");
+        await page.clickOn(`${card("specs/oven")} > .sp-shead .sp-stitle`);
+        assert(!await folded("specs/oven"), "clicking the title row opens it");
+        // collapse all / expand all (page menu)
+        await menuItem("#tabSpecs .sp-dots[data-menu=page]", "fold-all");
+        assert(await folded("specs/kitchen") && await folded("specs/oven"), "collapse all");
+        // remembered per app in this browser
+        await openKitchen();
+        assert(await folded("specs/oven"), "folded state remembered after a reload");
+        // a tree click on a folded card opens it (its sub-spec stays folded)
+        assert(await folded("specs/kitchen") === false, "picking the card in the tree opened it");
+        // search finds text inside a folded card and shows it open; clearing folds it again
+        await search("warms");
+        await page.waitFor(`!document.querySelector('${card("specs/oven")}')?.classList.contains('folded')`, { what: "search result" });
+        assert(!await folded("specs/oven") && await shown(`${card("specs/oven")} .sp-lines`), "search opens a folded card");
+        await search("");
+        await page.waitFor(`document.querySelector('${card("specs/oven")}')?.classList.contains('folded')`, { what: "folded again after search" });
+        // expand all, then Collapse children from the spec menu
+        await menuItem("#tabSpecs .sp-dots[data-menu=page]", "unfold-all");
+        assert(!await folded("specs/kitchen") && !await folded("specs/oven"), "expand all");
+        await menuItem(`${card("specs/kitchen")} > .sp-shead .sp-dots`, "fold-children");
+        assert(await folded("specs/oven") && !await folded("specs/kitchen"), "collapse children");
+        if (process.env.CODERSTANDING_E2E_SHOT) await page.screenshot(process.env.CODERSTANDING_E2E_SHOT);
+      } finally {
+        await page.eval("(() => { try { localStorage.removeItem('coderstanding.specs.folded:' + (window.CoderApps?.current || '')); } catch {} })()");
+        for (const rel of Object.keys(files)) rmSync(join(data, rel), { force: true });
+      }
+    });
+
+    await step("Spec branches: an AI's edits wait in its branch; Approve every AI edit in this branch approves them", async () => {
+      mkdirSync(join(data, "specs"), { recursive: true });
+      mkdirSync(join(data, "branches"), { recursive: true });
+      writeFileSync(join(data, "specs", "pantry.md"), "---\nid: pantry\ntitle: Pantry\nby: sam\n---\n\n- WHEN you open it → the shelves light up <!-- {id: l1, by: sam} -->\n");
+      writeFileSync(join(data, "branches", "ai-shelves.md"), "---\ntitle: AI shelves\nby: claude\nai: true\nstate: draft\ncreated: 2026-11-28 10:00\nedits:\n"
+        + "  - id: e1\n    kind: add\n    folder: specs\n    card: pantry\n    after: \"WHILE it is open → the fan runs\"\n    by: claude\n    ai: true\n---\n");
+      const branchFile = () => readFileSync(join(data, "branches", "ai-shelves.md"), "utf8");
+      try {
+        await open("tab=specs");
+        await page.waitFor("document.querySelector('#spOutline [data-key=\"specs/pantry\"]')", { what: "specs outline" });
+        assert(/[1-9]\d*<\/b> drafts? wait for you/.test(await page.eval("document.getElementById('spSummary').innerHTML")), "the AI edit counts as a draft on main");
+        await page.clickOn('#spBBar [data-menu="viewing"]');
+        await page.waitFor("document.querySelector('.sp-menu [data-act=\"view-branch\"][data-branch=\"ai-shelves\"]')", { what: "branch in the Viewing menu" });
+        await page.clickOn('.sp-menu [data-act="view-branch"][data-branch="ai-shelves"]');
+        await page.waitFor("document.querySelector('#spBBar.on') && document.querySelector('#spOutline [data-key=\"specs/pantry\"]')", { what: "branch view" });
+        await page.clickOn('#spOutline [data-key="specs/pantry"]');
+        await page.waitFor("document.querySelector('#spBBar.on') && /fan runs/.test(document.getElementById('spView').textContent)", { what: "branch view with the AI's add" });
+        await page.clickOn('[data-menu="page"]');
+        await page.waitFor("document.querySelector('.sp-menu [data-act=\"approve-quick\"]:not(:disabled)')", { what: "approve every AI edit" });
+        await page.clickOn('.sp-menu [data-act="approve-quick"]');
+        await page.waitFor("/fan runs/.test(document.getElementById('spView').textContent) && !/AI draft: merging approves it/.test(document.getElementById('spView').textContent)", { what: "AI edit approved" });
+        assert(!/ai: true\n    /.test(branchFile().split("edits:")[1]) && /fan runs/.test(branchFile()), `AI edit approved in the branch:\n${branchFile()}`);
+        assert(!/fan runs/.test(specFile("pantry")), "main is unchanged until a merge");
+        await page.clickOn('#spBBar [data-menu="viewing"]');
+        await page.waitFor("document.querySelector('.sp-menu [data-act=\"view-branch\"][data-branch=\"\"]')", { what: "main in the Viewing menu" });
+        await page.clickOn('.sp-menu [data-act="view-branch"][data-branch=""]');
+        await page.waitFor("!document.querySelector('#spBBar.on')", { what: "back on main" });
+      } finally {
+        await page.eval("(() => { try { localStorage.removeItem('coderstanding.specs.viewing:' + (window.CoderApps?.current || '')); } catch {} })()");
+        rmSync(join(data, "branches", "ai-shelves.md"), { force: true });
+        rmSync(join(data, "specs", "pantry.md"), { force: true });
+      }
+    });
+
+    await step("Spec branches: change a line in a new branch, see the diff, switch views, build pick, batch, merge", async () => {
+      const files = {
+        "specs/kitchen.md": "---\nid: kitchen\ntitle: Kitchen\nby: sam\n---\nCook things.\n\n- WHEN you press Start → the oven shows Material Preview <!-- {id: l1, by: sam} -->\n- WHILE it heats → the light is on <!-- {id: l2, by: sam} -->\n",
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(data, rel.split("/")[0]), { recursive: true });
+        writeFileSync(join(data, rel), text);
+      }
+      const line = (id) => `.sp-line[data-card="kitchen"][data-line="${id}"]`;
+      const menuItem = async (opener, act) => {
+        await page.clickOn(opener);
+        await page.waitFor(`document.querySelector('.sp-menu [data-act="${act}"]')`, { what: `menu item ${act}` });
+        await page.clickOn(`.sp-menu [data-act="${act}"]`);
+      };
+      const branchFile = () => (existsSync(join(data, "branches", "oven-mode.md")) ? readFileSync(join(data, "branches", "oven-mode.md"), "utf8") : "");
+      try {
+        await open("tab=specs");
+        await page.waitFor("document.querySelector('#spOutline [data-key=\"specs/kitchen\"]')", { what: "specs outline" });
+        await page.clickOn('#spOutline [data-key="specs/kitchen"]');
+        assert(/main/.test(await page.eval("document.getElementById('spBBar').textContent")), "viewing main");
+        // line "…" → Change in a branch…: new words and a new branch, main stays as it is
+        await menuItem(`${line("l1")} .sp-dots`, "br-change");
+        await page.waitFor("document.activeElement?.id === 'spBrText'", { what: "change editor" });
+        await page.eval("(() => { const t = document.getElementById('spBrText'); t.value = 'WHEN you press Start → the oven shows the last selected preview mode'; const pick = document.getElementById('spBrPick'); pick.value = '__new'; pick.dispatchEvent(new Event('change', { bubbles: true })); document.getElementById('spBrPickNew').value = 'Oven mode'; })()");
+        await page.clickOn('.sp-bedit button[type="submit"]');
+        await page.waitFor(`/Changing in/.test(document.querySelector('${line("l1")}')?.textContent || "")`, { what: "pending flag on main" });
+        assert(/kind: change/.test(branchFile()) && /Material Preview <!--/.test(specFile("kitchen")), `branch stored, main kept:\n${branchFile()}`);
+        // switch to the branch: before / after rows with the changed words lit
+        await page.clickOn(`${line("l1")} [data-act="view-branch"]`);
+        await page.waitFor("document.querySelector('#spBBar.on') && document.querySelector('.sp-line.d-add ins')", { what: "branch view diff" });
+        assert(/last selected preview mode/.test(await page.eval("document.querySelector('.sp-line.d-add ins').textContent")), "after words lit");
+        assert(/Material Preview/.test(await page.eval("document.querySelector('.sp-line.d-del del').textContent")), "before words lit");
+        // "Not built yet": tick a line, Add to branch (a build edit, shown quietly)
+        await page.clickOn("#spUnbuilt");
+        await page.waitFor(`document.querySelector('${line("l2")} .sp-lpick')`, { what: "build pick boxes" });
+        await page.clickOn(`${line("l2")} .sp-lpick`);
+        await page.waitFor("!document.getElementById('spPickBar').hidden", { what: "pick bar" });
+        await page.clickOn('#spPickBar button[type="submit"]');
+        await page.waitFor(`document.querySelector('${line("l2")} .sp-tobuild')`, { what: "to build mark" });
+        await page.clickOn("#spUnbuilt");
+        // back to main through the Viewing switch
+        await menuItem('#spBBar [data-menu="viewing"]', "view-branch");
+        await page.waitFor("!document.querySelector('#spBBar.on')", { what: "back on main" });
+        // Branches tab: open the branch, mark ready, batch it, merge
+        await page.clickOn("#spTabBranches");
+        await page.waitFor("document.querySelector('[data-act=br-open][data-branch=oven-mode]')", { what: "branch list" });
+        await page.clickOn("[data-act=br-open][data-branch=oven-mode]");
+        await page.waitFor("document.querySelector('.sp-mergebox [data-state=ready]')", { what: "branch page" });
+        assert(/not available yet/.test(await page.eval("document.querySelector('.sp-code-box').textContent")), "code changes hook");
+        await page.clickOn(".sp-mergebox [data-state=ready]");
+        await page.waitFor("!document.querySelector('.sp-mergebox [data-state=ready]')", { what: "marked ready" });
+        await page.clickOn(".sp-back");
+        await page.waitFor("document.querySelector('[data-act=br-pick][data-branch=oven-mode]')", { what: "pickable ready branch" });
+        await page.clickOn("[data-act=br-pick][data-branch=oven-mode]");
+        await page.waitFor("document.querySelector('[data-act=br-batch]')", { what: "pick bar" });
+        await page.clickOn("[data-act=br-batch]");
+        await page.waitFor("document.getElementById('spDialog').open && document.getElementById('spBatchName')", { what: "batch dialog" });
+        await page.clickOn('#spDialog button[type="submit"]');
+        await page.waitFor("document.querySelector('.sp-batch')", { what: "batch shown" });
+        assert(existsSync(join(data, "branches", "batches", "batch-1.md")), "batch stored");
+        await page.clickOn("[data-act=br-open][data-branch=oven-mode]");
+        await page.waitFor("document.querySelector('[data-act=br-merge]:not(:disabled)')", { what: "merge button" });
+        // open items (no code linked, lines not built): Merge asks first; Cancel keeps the branch
+        await page.clickOn("[data-act=br-merge]");
+        await page.waitFor("document.getElementById('spDialog').open && document.getElementById('spMergeWarnings')", { what: "merge question" });
+        const asked = await page.eval("document.getElementById('spMergeWarnings').textContent");
+        assert(/No code branch is linked/.test(asked) && /aren't built yet|isn't built yet/.test(asked), `open items listed: ${asked}`);
+        assert(!/Not marked Ready/.test(asked), "Ready was marked");
+        if (process.env.CODERSTANDING_E2E_SHOT) await page.screenshot(process.env.CODERSTANDING_E2E_SHOT);
+        await page.clickOn("#spDialog [data-close]:not(.sp-dots)");
+        await page.waitFor("!document.getElementById('spDialog').open", { what: "dialog closed" });
+        assert(/state: building|state: ready/.test(branchFile()) && !/state: merged/.test(branchFile()), "Cancel keeps the branch");
+        // Merge anyway merges
+        await page.clickOn("[data-act=br-merge]");
+        await page.waitFor("document.querySelector('[data-act=br-merge-anyway]')", { what: "merge question again" });
+        await page.clickOn("[data-act=br-merge-anyway]");
+        await page.waitFor("!document.querySelector('[data-act=br-merge]')", { what: "merged" });
+        assert(/last selected preview mode <!--/.test(specFile("kitchen")) && /state: merged/.test(branchFile()), `merged into main:\n${specFile("kitchen")}`);
+        // a branch whose code is marked as merged into main merges with no question
+        await page.eval(`(async () => { const json = { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" };
+          await CoderApps.request("/api/branches", { ...json, body: JSON.stringify({ title: "Quick fix" }) });
+          await CoderApps.request("/api/branches/quick-fix/edits", { ...json, body: JSON.stringify({ kind: "remove", card: "kitchen", line: "l2" }) });
+          await CoderApps.request("/api/branches/quick-fix/code-merged", json); })()`);
+        await open("tab=specs");
+        await page.waitFor("document.querySelector('#spTabBranches')", { what: "specs page again" });
+        await page.clickOn("#spTabBranches");
+        await page.waitFor("document.querySelector('[data-act=br-open][data-branch=quick-fix]')", { what: "second branch" });
+        await page.clickOn("[data-act=br-open][data-branch=quick-fix]");
+        await page.waitFor("document.querySelector('[data-act=br-merge]:not(:disabled)')", { what: "merge button" });
+        await page.clickOn("[data-act=br-merge]");
+        await page.waitFor("!document.querySelector('[data-act=br-merge]')", { what: "merged without a question" });
+        assert(!(await page.eval("document.getElementById('spDialog').open")), "no dialog for merged code");
+        assert(existsSync(join(data, "branches", "quick-fix.md")) && /state: merged/.test(readFileSync(join(data, "branches", "quick-fix.md"), "utf8")), "quick-fix merged");
+      } finally {
+        await page.eval("(() => { try { localStorage.removeItem('coderstanding.specs.viewing:' + (window.CoderApps?.current || '')); } catch {} })()");
+        for (const rel of Object.keys(files)) rmSync(join(data, rel), { force: true });
+        rmSync(join(data, "branches"), { recursive: true, force: true });
+      }
+    });
+
+    await step("Specs tab: comments: bubble, Change to box, badge and chips, reply, resolve folds, needs-me, summary, branch page", async () => {
+      const files = {
+        "specs/kitchen.md": "---\nid: kitchen\ntitle: Kitchen\nby: sam\n---\nCook things.\n\n- WHEN you press Start → the oven heats <!-- {id: l1, by: sam} -->\n- WHILE it heats → the light is on <!-- {id: l2, by: sam} -->\n",
+        "specs/kitchen.comments.jsonl": [
+          { id: "aa000001", target: "spec:kitchen#l2", by: "sam", created: "2026-11-28T10:00:00.000Z", changed: "2026-11-28T10:00:00.000Z", text: "Drop the light.", want: "remove" },
+          { id: "aa000002", target: "spec:kitchen#l2", by: "claude", ai: true, parent: "aa000001", created: "2026-11-28T10:05:00.000Z", changed: "2026-11-28T10:05:00.000Z", text: "Opened a branch for this." },
+        ].map((c) => JSON.stringify(c)).join("\n") + "\n",
+        "branches/oven.md": "---\nid: oven\ntitle: Oven\nby: sam\nstate: draft\ncreated: 2026-11-28 10:00\nedits:\n---\n",
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(data, rel.split("/")[0]), { recursive: true });
+        writeFileSync(join(data, rel), text);
+      }
+      const line = (id) => `.sp-line[data-card="kitchen"][data-line="${id}"]`;
+      const stored = () => readFileSync(join(data, "specs/kitchen.comments.jsonl"), "utf8");
+      try {
+        await open("tab=specs");
+        await page.waitFor("document.querySelector('#spOutline [data-key=\"specs/kitchen\"]')", { what: "specs outline" });
+        await page.clickOn('#spOutline [data-key="specs/kitchen"]');
+        await page.waitFor(`document.querySelector('${line("l2")} .sp-cbtn.badge')`, { what: "badge on the commented line" });
+        assert(/1 comment open: 1 waits for you/.test(await page.eval("document.getElementById('spSummary').textContent")), "summary counts the open thread");
+        assert(/You: remove|sam: remove/.test(await page.eval(`document.querySelector('${line("l2")} .sp-flagrow').textContent`))
+          && await page.eval(`!!document.querySelector('${line("l2")} .sp-f.wait')`), "chip and Waits for you");
+        assert(await page.eval("document.querySelector('#spOutline [data-key=\"specs/kitchen\"] .sp-ccnt.wt')?.textContent === '1'"), "outline count");
+        // badge unfolds the thread; the AI's reply says AI
+        await page.clickOn(`${line("l2")} .sp-cbtn.badge`);
+        await page.waitFor(`document.querySelector('${line("l2")} .sp-thread .who-ai')`, { what: "thread open" });
+        // hover bubble → Change to … with new words → a badge for the AI
+        await page.eval(`document.querySelector('${line("l1")} .sp-cbtn.add').click()`);
+        await page.waitFor("document.activeElement?.dataset?.cdraft === 'new'", { what: "comment box" });
+        await page.clickOn('[data-cact="c-want"][data-want="change"]');
+        await page.waitFor("document.querySelector('#tabSpecs [data-cdraft=\"to\"]')", { what: "change words" });
+        await page.eval(`(() => { const to = document.querySelector('#tabSpecs [data-cdraft="to"]'); to.value = "you press Start → the oven heats and beeps"; to.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+        await page.clickOn('#tabSpecs [data-cdraft="new"]');
+        await page.type("Beep so I know.");
+        await page.key("Enter", { ctrl: true });
+        await page.waitFor(`document.querySelector('${line("l1")} .sp-cbtn.badge.you')`, { what: "new comment's badge" });
+        assert(/"want": "change"/.test(stored()) && /"to": "WHEN you press Start → the oven heats and beeps"/.test(stored()), `stored with want and to:\n${stored()}`);
+        assert(await page.eval(`!!document.querySelector('${line("l1")} .sp-drow.after mark')`), "changed words lit");
+        assert(/2 comments open: 1 for the AI, 1 waits for you/.test(await page.eval("document.getElementById('spSummary').textContent")), "summary split");
+        // Only what needs me: the thread for the AI hides, the one that waits for you stays
+        await page.clickOn("#spNeed");
+        await page.waitFor(`!document.querySelector('${line("l1")}') && document.querySelector('${line("l2")}')`, { what: "needs-me filter" });
+        assert(/Comments for the AI are hidden/.test(await page.eval("document.getElementById('spNeedNote').textContent")), "need note");
+        await page.clickOn("#spNeed");
+        // reply with Ctrl+Enter, then Resolve folds the thread
+        await page.waitFor(`document.querySelector('${line("l2")} .sp-reply textarea')`, { what: "reply box" });
+        await page.clickOn(`${line("l2")} .sp-reply textarea`);
+        await page.type("Thanks, merging.");
+        await page.key("Enter", { ctrl: true });
+        await page.waitFor(`/Thanks, merging/.test(document.querySelector('${line("l2")} .sp-thread')?.textContent || "")`, { what: "reply shown" });
+        await page.clickOn(`${line("l2")} [data-cact="c-resolve"]`);
+        await page.waitFor(`document.querySelector('${line("l2")} details.sp-done') && !document.querySelector('${line("l2")} .sp-cbtn.badge')`, { what: "resolved, folded" });
+        // the branch page: comment on the branch
+        await page.clickOn("#spTabBranches");
+        await page.waitFor("document.querySelector('[data-act=br-open][data-branch=oven]')", { what: "branch list" });
+        await page.clickOn("[data-act=br-open][data-branch=oven]");
+        await page.waitFor("document.querySelector('[data-cact=c-compose][data-target=\"branch:oven\"]')", { what: "branch comments" });
+        await page.clickOn("[data-cact=c-compose][data-target=\"branch:oven\"]");
+        await page.waitFor("document.activeElement?.dataset?.cdraft === 'new'", { what: "branch comment box" });
+        await page.type("Looks right.");
+        await page.key("Enter", { ctrl: true });
+        await page.waitFor("/Looks right/.test(document.getElementById('spBranchesView').textContent)", { what: "branch comment shown" });
+        assert(existsSync(join(data, "branches", "oven.comments.jsonl")), "branch comment stored next to the branch");
+      } finally {
+        for (const rel of [...Object.keys(files), "branches/oven.comments.jsonl"]) rmSync(join(data, rel), { force: true });
+        rmSync(join(data, "branches"), { recursive: true, force: true });
+      }
+    });
+
+    await step("Specs tab: comment branch links: AI reply link, Ask AI to merge, AI merged fold, title Approve", async () => {
+      const at = (min) => `2026-11-28T10:${String(min).padStart(2, "0")}:00.000Z`;
+      const files = {
+        "specs/oven.md": "---\nid: oven\ntitle: Oven\nby: sam\n---\nBake things.\n\n- WHEN you press Bake → it heats <!-- {id: l1, by: sam} -->\n- WHILE it heats → the light is on <!-- {id: l2, by: sam} -->\n",
+        "specs/drafty.md": "---\nid: drafty\ntitle: Drafty\nparent: oven\nby: claude\nai: [title, text]\n---\nAn AI's card.\n",
+        "specs/oven.comments.jsonl": [
+          { id: "bb000001", target: "spec:oven#l2", by: "sam", created: at(0), changed: at(0), text: "Drop the light.", want: "remove" },
+          { id: "bb000002", target: "spec:oven#l2", by: "claude", ai: true, parent: "bb000001", created: at(5), changed: at(5), text: "Opened branch “No light” for this.", branch: "no-light" },
+          { id: "bb000003", target: "spec:oven#l1", by: "sam", created: at(0), changed: at(0), text: "Beep too.", want: "change", to: "WHEN you press Bake → it heats and beeps" },
+          { id: "bb000004", target: "spec:oven#l1", by: "claude", ai: true, parent: "bb000003", created: at(5), changed: at(5), text: "Opened branch “Beep” for this.", branch: "beep" },
+        ].map((c) => JSON.stringify(c)).join("\n") + "\n",
+        "branches/no-light.md": "---\nid: no-light\ntitle: No light\nby: claude\nai: true\nstate: draft\ncreated: 2026-11-28 10:05\ncode:\n  worktree: worktrees/oven/no-light\nedits:\n  - id: e1\n    kind: remove\n    folder: specs\n    card: oven\n    line: l2\n    before: \"WHILE it heats → the light is on\"\n    by: claude\n    ai: true\n---\n",
+        "branches/beep.md": "---\nid: beep\ntitle: Beep\nby: claude\nai: true\nstate: merged\ncreated: 2026-11-28 10:05\nmerged: 2099-01-01 10:00\nmerged_by: claude\nmerged_ai: true\nmerged_asked: sam\nedits:\n---\n",
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(data, rel.split("/")[0]), { recursive: true });
+        writeFileSync(join(data, rel), text);
+      }
+      const line = (id) => `.sp-line[data-card="oven"][data-line="${id}"]`;
+      const stored = () => readFileSync(join(data, "specs/oven.comments.jsonl"), "utf8");
+      try {
+        await open("tab=specs");
+        await page.waitFor("document.querySelector('#spOutline [data-key=\"specs/oven\"]')", { what: "specs outline" });
+        await page.clickOn('#spOutline [data-key="specs/oven"]');
+        await page.waitFor(`document.querySelector('${line("l2")} .sp-cbtn.badge')`, { what: "badge on the linked line" });
+        await page.clickOn(`${line("l2")} .sp-cbtn.badge`);
+        await page.waitFor(`document.querySelector('${line("l2")} .sp-clinks a[data-branch="no-light"]')`, { what: "the AI reply's branch link" });
+        const thread = await page.eval(`document.querySelector('${line("l2")} .sp-thread').textContent`);
+        assert(/Branch: No light · Draft · 1 edit/.test(thread) && /Code: worktrees\/oven\/no-light/.test(thread), `branch link and code:\n${thread}`);
+        assert(/Waits for you: merge the branch/.test(thread) && /Open branch/.test(thread) && /Merge myself/.test(thread), "merge state and buttons");
+        await page.eval(`document.querySelector('${line("l2")}').scrollIntoView({ block: "start" })`);
+        await page.screenshot(join(shots, "comment-branch-links.png"));
+        assert(/AI merged branch Beep, as sam asked/.test(await page.eval(`document.querySelector('${line("l1")} details.sp-done summary').textContent`)), "AI merged fold");
+        await page.clickOn(`${line("l2")} [data-cact="c-askmerge"]`);
+        await page.waitFor(`/Merge it when the checks pass/.test(document.querySelector('${line("l2")} .sp-thread')?.textContent || "")`, { what: "merge ask posted" });
+        assert(/"parent": "bb000001"/.test(stored().replace(/":"/g, '": "')) && /"want": ?"merge"/.test(stored()), `merge ask stored:\n${stored()}`);
+        assert(await page.eval("!!document.querySelector('.sp-spec[data-key=\"specs/drafty\"] .sp-shead .sp-approve[data-act=node-accept]')"), "title and why Approve on an AI card");
+        await page.clickOn(`${line("l2")} .sp-sbtn[data-act="br-open"]`);
+        await page.waitFor("document.querySelector('#spBranchesView [data-cact=c-askmerge][data-target=\"branch:no-light\"]')", { what: "branch page with Ask AI to merge" });
+      } finally {
+        for (const rel of Object.keys(files)) rmSync(join(data, rel), { force: true });
+        rmSync(join(data, "branches"), { recursive: true, force: true });
+      }
+    });
+
+    await step("Stack tab: an Inside the repo section", async () => {
+      await open("tab=stack");
+      await page.waitFor("/Inside the repo/.test(document.getElementById('stack').textContent)", { what: "inside the repo section" });
+    });
+
     // ---------- Tours tab ----------
     const tourPanel = (sel) => page.eval(`document.querySelector('#tourPanel ${sel}')?.textContent || ""`);
     async function openTour(query) {
@@ -1496,7 +2007,7 @@ async function main() {
       assert(rows.length === 3 && rows.every((r) => r.by === me) && rows.some((r) => r.anchor && r.resolved === undefined)
         && rows.some((r) => r.resolved?.by === me), `comments file: ${JSON.stringify(rows)}`);
       const cliText = execFileSync(cli, ["tour", fixture, "first-steps", "--comments", "--data", data], { env: { ...process.env, ...isolated } }).toString();
-      assert(/comments: 1 open, 1 resolved/.test(cliText) && cliText.includes(`main.gd:${line}`), `CLI comments: ${cliText}`);
+      assert(/comments · tour first-steps: 1 open \(1 for the AI\), 1 resolved/.test(cliText) && cliText.includes(`main.gd:${line}`), `CLI comments: ${cliText}`);
       // leave no open threads for later checks
       await page.clickOn("#tourComments .cthread:not(.resolved) [data-cact=resolve]");
       await page.waitFor("!document.querySelector('#tourDots .cbadge')", { what: "no open comments" });
@@ -2375,11 +2886,11 @@ async function main() {
       assert(requests.length > 50, `recorded ${requests.length} requests`);
       assert(!outside.length, `requests off this PC: ${outside.slice(0, 5).join(" ")}`);
       console.log(`     ${requests.length} requests, all local`);
-    });
+    }, { everyShard: true });
 
     await step("no console errors overall", async () => {
       assert(!errorsBefore().length, errorsBefore().join(" | "));
-    });
+    }, { everyShard: true });
   } finally {
     close();
     server.kill();

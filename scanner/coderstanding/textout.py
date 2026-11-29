@@ -5,6 +5,7 @@ Terse on purpose: an AI reads it instead of source files to save tokens.
 
 import shlex
 from collections import Counter
+from datetime import datetime, timezone
 
 from .checks import STALE_KIND, layer_label
 from .e2e_checks import E2E_RUNNER, only_word
@@ -669,6 +670,21 @@ def outside_lines(stack, show_all=False):
     return [f"outside (not in the repo on purpose): {outside['refs']} refs ({names})"]
 
 
+INTERNAL_LINES_SHOWN = 12
+
+
+def internal_lines(rows):
+    """`inside the repo: A uses B (3 imports, 2 loaded by name; main: x, y)`, one line per pair of
+    top-level parts (stack.internal_deps); empty when there are none."""
+    lines = []
+    for row in rows[:INTERNAL_LINES_SHOWN]:
+        ways = [f"{row[way]} {label}" for way, label in (("import", "linked"), ("loaded", "loaded by name")) if row[way]]
+        lines.append(f"inside the repo: {row['from']} uses {row['to']} ({', '.join(ways)}; main: {', '.join(row['modules'])})")
+    if len(rows) > INTERNAL_LINES_SHOWN:
+        lines.append(f"inside the repo: +{len(rows) - INTERNAL_LINES_SHOWN} more pairs (/api/stack)")
+    return lines
+
+
 # --- reading commands: outline, find, impact, brief (DESIGN 11) ---
 
 MAX_BRIEF_NEIGHBOURS = 5
@@ -949,6 +965,51 @@ def format_diff_tests(app, ref, result, short_name=str):
     if result["broad"]:
         lines.append("many tests reach (`impact` for them): " + ", ".join(
             f"{unit_text(u, short_name)} ({n})" for u, n in result["broad"][:MAX_IMPACT_LINE]))
+    return "\n".join(lines)
+
+
+BRANCH_DIFF_LIMIT = 8  # rows per list in the short branch diff; `--all` lists everything
+
+
+def branch_diff_lines(title, rows, limit):
+    """`title (n)` then up to `limit` indented rows and a `+k more` line; nothing for no rows."""
+    if not rows:
+        return []
+    shown = rows if limit is None else rows[:limit]
+    more = [f"  +{len(rows) - len(shown)} more (--all)"] if len(shown) < len(rows) else []
+    return [f"{title} ({len(rows)})", *("  " + row for row in shown), *more]
+
+
+def format_branch_diff(result, everything=False):
+    """`diff`: the summary line first, then the classes, links, spec lines and tests behind it
+    (short lists; `everything` lists all and adds each changed class's members)."""
+    limit = None if everything else BRANCH_DIFF_LIMIT
+    classes, links, tests = result["classes"], result["links"], result["tests"]
+
+    def changed_row(entry):
+        parts = [f"+{n}" for n in entry["members_added"][:None if everything else 3]]
+        parts += [f"-{n}" for n in entry["members_removed"][:None if everything else 3]]
+        parts += [f"moved from {entry['moved_from']}"] if entry["moved_from"] else []
+        parts += ["code edited"] if entry["edited"] and not parts else []
+        delta = entry["lines"] - entry["lines_before"]
+        return f"{entry['name']}  {entry['file']}  {delta:+d} lines  " + " ".join(parts)
+
+    def link_row(link):
+        return f"{link['from_name']} > {link['to_name']} ({', '.join(link['kinds'])})"
+
+    def spec_row(row):
+        return f"{row['title']} {row['line']}: {row['text']}  [" + ", ".join(
+            f"{l['target']} {l['state']}" for l in row["links"]) + "]"
+
+    lines = [f"{result['app']} diff {result['branch']['name']} vs {result['base']['name']}{' (now)' if result['base'].get('mode') == 'now' else ''}: {result['summary_text']}"]
+    lines += branch_diff_lines("classes added", [f"{e['name']}  {e['file']}  {e['lines']} lines" for e in classes["added"]], limit)
+    lines += branch_diff_lines("classes removed", [f"{e['name']}  {e['file']}" for e in classes["removed"]], limit)
+    lines += branch_diff_lines("classes changed", [changed_row(e) for e in classes["changed"]], limit)
+    lines += branch_diff_lines("links added", [link_row(l) for l in links["added"]], limit)
+    lines += branch_diff_lines("links removed", [link_row(l) for l in links["removed"]], limit)
+    lines += branch_diff_lines("spec lines touched", [spec_row(r) for r in result["spec_lines"]], limit)
+    lines += branch_diff_lines("tests added", [f"{t['id']}  {t['file']}" for t in tests["added"]], limit)
+    lines += branch_diff_lines("tests removed", [f"{t['id']}  {t['file']}" for t in tests["removed"]], limit)
     return "\n".join(lines)
 
 
@@ -1237,53 +1298,162 @@ def tour_markdown(app, tour):
     return "\n".join(out) + "\n"
 
 
-def comment_where(comment, step_labels):
-    """`step 2 Hits m.py:15` / `tour` / `lost step k9`: where a thread's first comment sits."""
-    part = comment["target"].partition("#")[2]
-    where = "tour" if not part else step_labels.get(part) or f"lost step {part}"
+def comment_age(created, now=None):
+    """`just now`, `20 min ago`, `2 h ago`, `3 days ago` for a comment's UTC time."""
+    try:
+        then = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return str(created)
+    minutes = int(((now or datetime.now(timezone.utc)) - then).total_seconds() // 60)
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min ago"
+    if minutes < 60 * 24:
+        return f"{minutes // 60} h ago"
+    days = minutes // (60 * 24)
+    return f"{days} day{'s' if days != 1 else ''} ago"
+
+
+def comment_author(comment):
+    return comment["by"] + (" (ai)" if comment["ai"] else "")
+
+
+def comment_place_text(comment):
+    """`spec pose-snap l2` / `tour walk step 1 "Hits" m.py:3` / `branch b1 edit e2 (gone)`."""
+    text = f"{comment['kind']} {comment['item']}" + (f" {comment['part']}" if comment["part"] else "")
     if comment["anchor"]:
-        where += f" {comment['path']}:{comment['line']}" if comment["line"] else \
+        text += f" {comment['path']}:{comment['line']}" if comment["line"] else \
             f" line in {comment['anchor']['at']} (code gone)"
     if comment["quote"]:
-        where += f' "{comment["quote"]}"'
-    return where
+        text += f' "{comment["quote"]}"'
+    return text + (" (gone)" if comment["lost"] else "")
 
 
-def format_comments(app, tour, comments, show_resolved=False):
-    """`tour <app> <id> --comments [--all]` (DESIGN 7d): one line per comment, replies indented,
-    each with its id for `comment --reply/--resolve`; a thread's first line says where it is.
-    Resolved threads are counted in the header and listed only with show_resolved."""
-    labels = {s["key"]: f"step {n} {s['title']}" for n, s in enumerate(tour["steps"], 1)}
-    threads = {c["thread"] for c in comments}
-    resolved = len({c["thread"] for c in comments if c["resolved"]})
-    lines = [f"{app} tour {tour['id']} comments: {len(threads) - resolved} open"
-             + (f", {resolved} resolved" if resolved else "")
-             + (" (--all lists them)" if resolved and not show_resolved else "")]
-    for c in comments if show_resolved else [c for c in comments if not c["resolved"]]:
-        author = c["by"] + (" (ai)" if c["ai"] else "")
-        text = "(deleted)" if c["deleted"] else c["text"]
-        if c["parent"]:
-            head = f"  [{c['id']}] {author}:"
+def linked_branch(thread):
+    """The spec branch a thread links (its newest reply with a branch link), or ""."""
+    return next((c["branch"]["id"] for c in reversed(thread) if c.get("branch")), "")
+
+
+def comment_do(app, thread):
+    """`do:` hints for the AI: what to run for one open thread that waits for it."""
+    root = thread[0]
+    reply = f'comment {app} --reply {root["id"]} "…"'
+    line = root["target"].partition("#")[2]
+    branch = linked_branch(thread)
+    asks = [c for c in thread if c["want"] == "merge" and not c["ai"] and not c["deleted"]]
+    if asks and (branch or root["kind"] == "branch"):
+        merge = f"branch {app} {branch or root['item']} --merge --asked {asks[-1]['id']}"
+        return [f"{merge}   (only when nothing is open; else reply with what is left)", f"{reply}   (say what merged)"]
+    if root["kind"] == "branch":
+        name = root["item"]
+        return [f'branch {app} {name} --edit-id E --to "…"   (reword your edit; a title: --change-card\'s --to / --text)',
+                f'spec {app} CARD --line-id L --suggest "…" "…" --branch {name}   (split a change into lines)',
+                f'branch {app} {name} --add CARD --line "…" --after L   (one more line) · --drop-edit E   (take one out)',
+                f"{reply}   (say what you changed)"]
+    if root["kind"] in ("spec", "rule", "term") and root["want"] in ("remove", "change"):
+        folder = {"rule": " --folder rules", "term": " --folder glossary"}.get(root["kind"], "")
+        if root["want"] == "remove":
+            edit = f"--remove {root['item']} --line-id {line}" if line else f"--remove-card {root['item']}"
+        elif line and root["to"]:
+            edit = f'--change {root["item"]} --line-id {line} --to "{root["to"]}"'
+        elif root["to"]:
+            edit = f'--change-card {root["item"]} --to "{root["to"]}"'
         else:
-            state = f" (resolved by {c['resolved']['by']})" if c["resolved"] else ""
-            head = f"[{c['id']}] {comment_where(c, labels)}{state} {author}:"
-        indent = "      " if c["parent"] else "    "
-        lines.append(f"{head} {text}".replace("\n", "\n" + indent))
-    return "\n".join(lines)
+            edit = f"<the edit> (see `branch {app} --help`)"
+        start = f"branch {app} {branch}   (the thread's branch)" if branch else \
+            f'branch {app} --new "<title>" --from-comment {root["id"]}   (posts the reply with the branch link by itself)'
+        return [start, f"branch {app} {branch or '<branch>'} {edit}{folder}, then fix its code in a worktree",
+                f"{reply}   (optional: more detail; the link is already there)"]
+    return [f"{reply}   (then --resolve {root['id']} when nothing is left to do)"]
 
 
-def tour_warning_lines(stale, lost, lost_comments=None):
-    """`stale tour steps: scan-pipeline 4, 6` / `lost tour steps: ...` / `lost tour comments:
-    tour:walk#k9 2` (comments on a deleted step) for `warnings`."""
+def thread_rows(app, thread, hints=False):
+    """One thread as rows: `[id] want place author, age`, its words, `to:`, `why:`, replies
+    indented, then (`hints`) the `do:` lines."""
+    root = thread[0]
+    head = f"[{root['id']}] {root['want']}  {comment_place_text(root)}  {comment_author(root)}, " \
+           f"{comment_age(root['created'])}"
+    if root["resolved"]:
+        head += f" (resolved by {root['resolved']['by']})"
+    text = "(deleted)" if root["deleted"] else root["text"]
+    inline = root["want"] in ("note", "merge")
+    rows = [f"{head}: {text}".replace("\n", "\n    ") if inline else head]
+    if root["words"]:
+        rows.append(f"  line: {root['words']}")
+    if root["to"]:
+        rows.append(f"  to:   {root['to']}")
+    if not inline:
+        rows.append(f"  why:  {text}".replace("\n", "\n        "))
+    for reply in thread[1:]:
+        said = "(deleted)" if reply["deleted"] else reply["text"]
+        rows.append(f"  [{reply['id']}] {comment_author(reply)}, {comment_age(reply['created'])}: "
+                    f"{said}".replace("\n", "\n      "))
+    if hints:
+        do = comment_do(app, thread)
+        rows += [f"  do:   {do[0]}"] + [f"        {d}" for d in do[1:]]
+    return rows
+
+
+def threads_of(comments):
+    """[[root, replies...]] in the listing's order."""
+    threads = {}
+    for c in comments:
+        threads.setdefault(c["thread"], []).append(c)
+    return list(threads.values())
+
+
+def waits_text(counts):
+    """`3 open (2 for the AI, 1 waits for a person)` (parts that are 0 left out)."""
+    person = counts["for_person"]
+    parts = ([f"{counts['for_ai']} for the AI"] if counts["for_ai"] else []) \
+        + ([f"{person} wait{'s' if person == 1 else ''} for a person"] if person else [])
+    return f"{counts['open']} open" + (f" ({', '.join(parts)})" if parts else "")
+
+
+def format_comments(app, data, label="", areas=False):
+    """`comments <app> [WHERE] [--by NAME] [--ai] [--all|--resolved]` (DESIGN 7d), also `tour
+    <app> <id> --comments` and GET /api/comments.txt: a header with the counts (`areas`: open
+    threads per area), then the threads grouped For the AI / Waits for a person / Resolved (lost
+    ones last in each), each with its ids for `comment --reply/--resolve`."""
+    counts = data["counts"]
+    rows = [f"{app} comments{f' · {label}' if label else ''}: {waits_text(counts)}"
+            + (f", {counts['resolved']} resolved" if counts["resolved"] else "")]
+    if areas and counts["by_area"]:
+        rows.append("  " + " · ".join(f"{a} {n}" for a, n in sorted(counts["by_area"].items())))
+    threads = sorted(threads_of(data["comments"]), key=lambda t: t[0]["lost"])
+    shown_resolved = 0
+    for title, waits in (("For the AI", "ai"), ("Waits for a person", "person"), ("Resolved", None)):
+        group = [t for t in threads if t[0]["waits"] == waits]
+        if waits is None:
+            shown_resolved = len(group)
+        if group:
+            rows.append(title)
+            for thread in group:
+                rows += thread_rows(app, thread, hints=waits == "ai")
+    if counts["resolved"] and not shown_resolved:
+        rows.append(f"({counts['resolved']} resolved: --all)")
+    return "\n".join(rows)
+
+
+def lost_comment_lines(lost):
+    """`lost tour comments: tour:walk#k9 2` / `lost spec comments: ...` (one line per kind) for
+    `warnings`: comments in open threads whose item, line, step or edit is gone."""
+    kinds = {}
+    for target, count in lost.items():
+        kinds.setdefault(target.partition(":")[0], []).append(f"{target} {count}")
+    return [f"lost {kind} comments: {'; '.join(found)}" for kind, found in sorted(kinds.items())]
+
+
+def tour_warning_lines(stale, lost):
+    """`stale tour steps: scan-pipeline 4, 6` / `lost tour steps: ...` for `warnings`."""
     def grouped(items):
         tours = {}
         for tour_id, number in items:
             tours.setdefault(tour_id, []).append(str(number))
         return "; ".join(f"{t} {', '.join(ns)}" for t, ns in tours.items())
     return ([f"stale tour steps (code changed since written): {grouped(stale)}"] if stale else []) + \
-        ([f"lost tour steps: {grouped(lost)}"] if lost else []) + \
-        ([f"lost tour comments: {'; '.join(f'{t} {n}' for t, n in lost_comments.items())}"]
-         if lost_comments else [])
+        ([f"lost tour steps: {grouped(lost)}"] if lost else [])
 
 
 
@@ -1339,9 +1509,24 @@ def format_card(app, card):
         lines.append(f"children: {', '.join(card['children'])}")
     if card["links"]:
         lines.append(f"links: {', '.join(card['links'])}")
+    if card.get("remove"):
+        lines.append(f"remove? {card['remove']}")
     lines += [f"problem: {p}" for p in card["problems"]]
     if card["text"]:
         lines += ["", card["text"]]
+    if card.get("lines"):
+        lines.append("")
+        for line in card["lines"]:
+            mark = LINE_MARKS["ai" if line["ai"] else "draft" if line["draft"] else "approved"]
+            lines.append(f"{line['id']} {mark} {line['kw']} {line['text']}"
+                         + (f"  links: {', '.join(line['links'])}" if line["links"] else ""))
+            lines += [f"   suggest: {s}" for s in line["suggest"]]
+            if line["remove"]:
+                lines.append(f"   remove? {line['why'] or 'no reason given'}")
+            if line["ask"]:
+                lines.append(f"   ask: {line['ask']}" + (f" / answer: {line['answer']}" if line["answer"] else " (open)"))
+            if line["conflict"]:
+                lines.append(f"   conflict: {line['conflict']}")
     return "\n".join(lines)
 
 
@@ -1450,3 +1635,208 @@ def format_track(app, row, domains, todo, show_all=False, trend=()):
         if more:
             lines.append(f"  +{more} more (--all)")
     return "\n".join(lines)
+
+
+# --- the specs page (DESIGN 7h) ---
+
+LINE_MARKS = {"approved": "✓", "ai": "~", "draft": "?"}
+
+
+def spec_line_text(line, indent):
+    mark = LINE_MARKS["ai" if line["ai"] else "draft" if line["draft"] else "approved"]
+    facts = [line["reality"] if line["reality"] != "none" else "no code"]
+    facts += [i["label"].lower() for i in line["issues"]]
+    rows = [f"{indent}{line['id']} {mark} {line['kw']} {line['text']} [{', '.join(facts)}]"]
+    if line["links"]:
+        rows.append(f"{indent}   links: {', '.join(line['links'])}")
+    for suggestion in line["suggest"]:
+        rows.append(f"{indent}   suggest: {suggestion}")
+    if line["remove"]:
+        rows.append(f"{indent}   remove? {line['why'] or 'no reason given'}")
+    if line["why"] and not line["remove"]:
+        rows.append(f"{indent}   why: {line['why']}")
+    if line["ask"]:
+        rows.append(f"{indent}   ask: {line['ask']}" + (f" / answer: {line['answer']}" if line["answer"] else " (open)"))
+    return rows
+
+
+def spec_comment_rows(threads, indent):
+    """`comment c41f09a2 sam: remove: "why"` under a line, spec or word with open comments
+    (`specs --lines`); the full thread is in `comments <app> spec <id>`."""
+    rows = []
+    for thread in threads:
+        root = thread[0]
+        gone = f" ({root['part']} gone)" if root["lost"] else ""
+        head = f"{indent}comment {root['id']} {comment_author(root)}{gone}: {root['want']}"
+        if root["waits"] == "person":
+            branch = linked_branch(thread)
+            rows.append(f"{head} (AI replied{f': branch {branch}' if branch else ''}, waits for a person)")
+        elif root["want"] == "change" and root["to"]:
+            rows += [f'{head} to "{root["to"]}"', f'{indent}  "{root["text"]}"']
+        else:
+            rows.append(f'{head}: "{root["text"]}"')
+    return rows
+
+
+def spec_node_text(node, depth, threads=None):
+    """A spec or rule with its lines; `threads` = {target: [open thread]} adds comment rows."""
+    threads = threads or {}
+    indent = "  " * depth
+    head = f"{indent}{node['kind']} {node['id']}: {node['title']}"
+    facts = (["AI draft"] if node["ai"] else []) + ([f"remove? {node['remove']}"] if node["remove"] else []) + [i["label"].lower() for i in node["issues"]]
+    rows = [head + (f" [{', '.join(facts)}]" if facts else "")]
+    if node["text"]:
+        rows.append(f"{indent}  why: {' '.join(node['text'].split())}")
+    target = f"{node['kind']}:{node['id']}"
+    lost = [t for key, ts in threads.items() if key.startswith(target + "#") for t in ts if t[0]["lost"]]
+    rows += spec_comment_rows(threads.get(target, []) + lost, indent + "    ")
+    for line in node["lines"]:
+        rows += spec_line_text(line, indent + "  ")
+        rows += spec_comment_rows(threads.get(f"{target}#{line['id']}", []), indent + "      ")
+    for child in node["children"]:
+        rows += spec_node_text(child, depth + 1, threads)
+    return rows
+
+
+def format_spec_page(app, page, comments=None):
+    """`coderstanding specs <app> --lines` and the Specs tab's Copy for AI: every spec's
+    behaviour lines (✓ approved, ~ AI draft, ? a person's draft), rules, glossary, the queue;
+    `comments` (Comments.select of the open spec, rule and word threads) adds their counts and
+    one row under each line, spec or word they are on."""
+    t = page["totals"]
+    threads = {}
+    for thread in threads_of(comments["comments"] if comments else []):
+        threads.setdefault(thread[0]["target"], []).append(thread)
+    rows = [f"{app} specs: {t['lines']} lines, {t['tested']} tested, {t['built']} built; "
+            f"{t['need']} wait for a person, {t['crit']} critical, {t['warn']} warnings"
+            + (f"; comments {waits_text(comments['counts'])}: `comments {app}`"
+               if comments and comments["counts"]["open"] else ""),
+            "marks: ✓ approved, ~ AI draft, ? draft; [reality, issues]. Specs say what, never how."]
+    if not page["tree"]:
+        rows.append("no specs yet")
+    for node in page["tree"]:
+        rows += spec_node_text(node, 0, threads)
+    if page["rules"]:
+        rows.append("rules (true everywhere; lines name them as [[Rule title]]):")
+        for node in page["rules"]:
+            rows += spec_node_text(node, 1, threads)
+    if page["glossary"]:
+        rows.append("glossary:")
+        for term in page["glossary"]:
+            rows.append(f"  {term['title']}: {' '.join(term['text'].split())}" + (" [AI draft]" if term["ai"] else "") + (f" [remove? {term['remove']}]" if term["remove"] else ""))
+            rows += spec_comment_rows(threads.get(f"term:{term['id']}", []), "      ")
+    if page["queue"]:
+        rows.append(f"waiting for a person: {len(page['queue'])}")
+    rows += [f"problem: {p['kind']} {p['id']}: {p['problem']}" for p in page["problems"]]
+    return "\n".join(rows)
+
+
+# --- spec branches (DESIGN 7h): `branch <app>`, `branch <app> <id>`, the batch brief ---
+
+EDIT_MARKS = {"change": "~", "remove": "-", "add": "+", "build": "*", "new-card": "+", "remove-card": "-",
+              "change-card": "~"}
+
+
+def branch_row(branch):
+    shown = branch["shown"] + (" · clash" if branch.get("clashes") else "")
+    parts = [f"{branch['edits']} edit{'s' if branch['edits'] != 1 else ''}"]
+    if branch["batch"]:
+        parts.append(f"batch {branch['batch']}")
+    if branch["code"]:
+        parts.append("code " + " ".join(f"{k} {v}" for k, v in branch["code"].items()))
+    if branch["ai_edits"]:
+        parts.append(f"{branch['ai_edits']} AI draft{'s' if branch['ai_edits'] != 1 else ''}")
+    return f"{branch['id']}: {branch['title']} [{shown}] {', '.join(parts)}"
+
+
+def format_branches(app, data):
+    """`coderstanding branch <app>`: open branches, batches, then merged and closed ones."""
+    open_ones = [b for b in data["branches"] if b["open"]]
+    rows = [f"{app} spec branches: {len(open_ones)} open"
+            + (f", {sum(bool(b['clashes']) for b in open_ones)} clash" if any(b["clashes"] for b in open_ones) else "")]
+    rows += [f"  {branch_row(b)}" for b in open_ones]
+    for batch in data["batches"]:
+        rows.append(f"batch {batch['id']}: {batch['title']} (code: {batch['code']}"
+                    + (f", worktree {batch['worktree']}" if batch["worktree"] else "") + f"): {', '.join(batch['branches'])}")
+    done = [b for b in data["branches"] if not b["open"]]
+    if done:
+        rows.append("done: " + ", ".join(f"{b['id']} [{b['state']}]" for b in done))
+    rows += [f"problem: {p['id']}: {p['problem']}" for p in data["problems"]]
+    if not data["branches"]:
+        rows.append("no branches yet: `branch <app> --new \"Title\"`")
+    return "\n".join(rows)
+
+
+def edit_text(edit):
+    """One edit as rows: `~ e1 change card l1` then `- before` / `+ after`."""
+    target = f"{edit['folder']}/{edit['card']}" if edit["folder"] != "specs" else edit["card"]
+    head = f"{EDIT_MARKS[edit['kind']]} {edit['id']} {edit['kind']} {target}" + (f" {edit['line']}" if edit["line"] else "")
+    if edit["kind"] == "add" and edit["after_line"]:
+        head += f" (after {edit['after_line']})"
+    head += f" by {edit['by']}" + (" (AI draft)" if edit["ai"] else "")
+    rows = [head]
+    if edit["kind"] in ("change", "remove", "build"):
+        rows.append(f"    {'-' if edit['kind'] != 'build' else ' '} {edit['before']}")
+    if edit["kind"] in ("change", "add"):
+        rows.append(f"    + {edit['after']}" + (f" [links {', '.join(edit['links'])}]" if edit["links"] else ""))
+    if edit["kind"] in ("new-card", "remove-card"):
+        rows.append(f"    {edit['title']}" + (f": {edit['text']}" if edit["text"] else "")
+                    + (f" (under {edit['parent']})" if edit["parent"] else ""))
+    if edit["kind"] == "change-card":
+        rows += [f"    - {edit['before']}" + (f": {edit['before_text']}" if edit["before_text"] else ""),
+                 f"    + {edit['title']}" + (f": {edit['text']}" if edit["text"] else "")]
+    if edit["why"]:
+        rows.append(f"    why: {edit['why']}")
+    rows += [f"    clash: {c['why']}" for c in edit["clash"]]
+    return rows
+
+
+def format_moved(app, branches, result):
+    """`specs <app> --move-ai-drafts`: what moved off main into the branch, and what stayed."""
+    if result["branch"] is None:
+        rows = [f"{app}: no AI drafts on main, nothing moved"]
+    else:
+        branch = branches.branch_json(result["branch"].id)
+        moved = {e.id for e in result["edits"]}
+        rows = [f"{app}: moved {len(moved)} AI draft{'s' if len(moved) != 1 else ''} off main into branch "
+                f"{branch['id']} ({branch['title']}); backup {result['backup']}"]
+        rows += ["  " + r for e in branch["edit_list"] if e["id"] in moved for r in edit_text(e)]
+        rows.append(f"a person reviews and merges it: `branch {app} {branch['id']}`")
+    if result["kept"]:
+        rows.append(f"kept on main (a person touched them; approve or edit their AI fields there): {', '.join(result['kept'])}")
+    return "\n".join(rows)
+
+
+def format_branch(app, branch):
+    """`coderstanding branch <app> <id>`: the branch, its merge checks and its edits."""
+    rows = [f"{app} branch {branch_row(branch)}"]
+    if branch["why"]:
+        rows.append(f"why: {branch['why']}")
+    rows.append(f"by {branch['by']}, from main {branch['created']}"
+                + (f", merged {branch['merged']}" if branch["merged"] else "")
+                + (f" by AI, as {branch['merged_asked']} asked (comment {branch['merged_asked_in']})" if branch["merged_ai"]
+                   else f" by {branch['merged_by']}" if branch["merged"] and branch["merged_by"] else "")
+                + (f", closed {branch['closed']}" if branch["closed"] else ""))
+    for check in branch["checks"]:
+        rows.append(f"  [{'x' if check['ok'] else ' '}] {check['text']}" + (" (blocks merge)" if check.get("blocking") and not check["ok"] else ""))
+    rows.append("edits (~ change, - remove, + add, * build):" if branch["edit_list"] else "no edits yet")
+    for edit in branch["edit_list"]:
+        rows += ["  " + r for r in edit_text(edit)]
+    return "\n".join(rows)
+
+
+def format_batch_brief(app, branches, batch):
+    """The brief an AI builds a batch from: the branches in order, each with its edits and code."""
+    rows = [f"Build batch \"{batch.title}\" of {app}, in this order. Specs say what, never how.",
+            f"Code: {'one worktree ' + batch.worktree if batch.code == 'one' else 'one worktree per branch' if batch.code == 'each' else 'not set up yet'}.",
+            "For each branch: change the code so its lines become true, link each new or changed line "
+            "to the code that does it (`spec <app> <id> --line-id L --line-links ...` after merge, or "
+            "`branch <app> <branch> --edit-id E --links ...` now), add or update tests, then tell the "
+            "person: only they approve and merge (`branch <app> <branch> --merge --by NAME`)."]
+    for number, branch_id in enumerate(batch.branches, 1):
+        data = branches.branch_json(branch_id)
+        rows.append(f"{number}. {data['title']} ({data['id']}" + (f", code {data['code'].get('worktree', '')}" if data["code"] else "") + ")")
+        if data["why"]:
+            rows.append(f"   why: {data['why']}")
+        rows += ["   " + r for e in data["edit_list"] for r in edit_text(e)]
+    return "\n".join(rows)

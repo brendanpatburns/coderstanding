@@ -78,3 +78,5 @@ Generic "how much is done" numbers for any project ("Draft 50% complete", a deco
 ## Later: more readers (user, 2026-11-11)
 - Shaders (`.gdshader`, `.glsl`): uniforms, functions, includes.
 - RimWorld XML Defs: each Def as a node, `ParentName` / `<li Class=>` / defName references as lines.
+- [x] Known flake: e2e "Specs stages and priorities" fails about 1 run in 3. Fixed: only the newest load renders (`viewer/newest_loader.js`); 6/6 runs pass.
+- [ ] Known bug: tests leak fake apps into the real `apps.json` (conftest should isolate the registry fully).

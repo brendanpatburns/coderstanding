@@ -21,7 +21,7 @@ instead of grepping files.
    docs naming it (a constant or env var name works too). Every line a name is on, in code,
    tests, docs, deploy and scripts: `coderstanding uses <app> <Name>`. Env vars read/set/
    documented with gaps: `coderstanding env <app> [--prefix WOOF_]`. Repeated string literals:
-   `coderstanding dupes <app>`. Briefing another agent: paste `coderstanding brief <app> <targets...>`. `graph` ends with the globals
+   `coderstanding dupes <app>`. What did a branch change in the structure? `coderstanding diff <app> --branch <name>` (or `--repo <worktree>`). Briefing another agent: paste `coderstanding brief <app> <targets...>`. `graph` ends with the globals
    (autoloads, class_name) and how tests reach them (e.g. `root.get_node("Media")`): use those
    names. Writing a test: `coderstanding setup <app> <a similar test file>` lists the helpers,
    hooks, base class and globals to copy, and what sibling tests have that it lacks.
@@ -40,9 +40,19 @@ instead of grepping files.
    one, reply (`comment <app> --reply ID "Done: ..."`) or resolve it (`comment <app> --resolve ID`).
 5. Planning or building a feature: `coderstanding specs <app> [words]` finds its spec (tree, or
    hits with their paths; `--stage todo --sort priority` = the work queue), `spec <app> <id>`
-   reads it; `memos` / `memo` are the user's Notes (same options). Keep specs current: `spec <app>
-   --add "Title" --parent id --links A,A>B --stage todo --priority high`, `spec <app> <id> --set
-   stage=review links+=C` (AI drafts the user accepts; fields the user set are kept).
+   reads it; `memos` / `memo` are the user's Notes (same options). Keep specs current: `spec <app> <id>
+   --set stage=review priority=high links+=C` (AI drafts the user accepts; fields the user set are
+   kept; a new spec is a branch edit, below).
+   What the program must do, line by line: `specs <app> --lines`. Lines say what, never how. Every
+   spec change you make is a draft edit in a Draft spec branch (`--branch ID|TITLE`, else a new one);
+   main changes only when the user merges: `spec <app> <id> --line "WHEN x → y" --line-links A#f`,
+   `--line-id l3 --suggest "..."`, `--line-id l3 --suggest-remove --why "reason"`, a whole spec / rule
+   / word `spec <app> <id> --suggest-remove --why "reason"`, new cards `spec <app> --add "Title"`. On
+   main only `--ask "..."`, `--conflict`, `--line-links`; `--delete-line` drops only your own branch edit.
+   By hand: `branch <app> --new "Title"`,
+   then `branch <app> <id> --change SPEC --line-id l3 --to "..."` / `--add` / `--remove` / `--build
+   SPEC[:l2]`; only the user marks it Ready and merges. After merging a linked code branch into
+   main, mark it: `branch <app> <id> --code-merged`.
 6. Open real files only for the classes and calls the output points at.
 7. Put this line in agent briefs for that repo: "This repo is registered in Coderstanding:
    start with `coderstanding graph <app> 1`, then zoom/node/specs instead of broad grepping."

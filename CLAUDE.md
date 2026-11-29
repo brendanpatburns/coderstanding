@@ -18,6 +18,7 @@ user-written text on connections.
 - `scanner/coderstanding/stack.py` stack reader: tech stack + external deps
 - `scanner/coderstanding/cards.py` card store: specs and memos (the viewer's Notes) in the app's data folder, `specs/` and `memos/` (the repo's `.coderstanding/` unless the app keeps its data elsewhere)
 - `scanner/coderstanding/items.py` shared Markdown item store; `tours.py` tours in `.coderstanding/tours/` (DESIGN 7c)
+- `scanner/coderstanding/datasync.py` auto-sync of the data folder to its git remote (opt-in `auto_sync` user setting, `coderstanding sync`; DESIGN 7f)
 - `viewer/` static HTML/JS, draws what the engine returns
 - `tests/` pytest + fixture repos
 
@@ -28,6 +29,7 @@ user-written text on connections.
 - Python venv at `.venv/` (gitignored): `.venv/bin/pip install -e ".[dev]"` once `pyproject.toml`
   exists. Needs Fedora `python3-devel` to build tree-sitter on Python 3.15.
   Optional built-in tour voices: `pip install -e ".[voices]"` (piper-tts, GPL, never vendored) plus Piper voice files in `<data home>/voices/` (DESIGN 7c Audio); `tests/test_voices.py` uses a fake synthesizer, its real-Piper test skips without piper-tts or `~/.local/share/piper-tts/voices/`.
+- The one check command is `./check.sh` (pytest, `tests/js`, e2e as 2 side-by-side shards via `run.mjs --shard K/N`). The full-suite time budget is 240 s (user, 2026-11-25), in `.test-budget` as `full`; check.sh runs through `test-budget full` when installed, else unwrapped. Over budget = failed: speed the tests up, never drop or weaken them.
 - Tests: `.venv/bin/pytest <files>` for your own work: the files `coderstanding tests coderstanding --diff` lists for your change (not only new tests); the full suite runs after merges.
   Viewer JS tests: `node --test tests/js/test_layout.mjs tests/js/test_badges.mjs` (no npm needed).
   Viewer end-to-end checks in headless Chromium (Node 22 + `chromium-browser`, no packages):

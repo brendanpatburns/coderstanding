@@ -174,7 +174,7 @@ def test_tests_command_direct_and_deep(app, capsys):
 def test_warnings_command(app, capsys):
     lines = run(capsys, "warnings", "game")
     assert lines[0].startswith("game warnings: unused ")
-    assert all(line.split(":")[0].split()[0] in ("unused", "god", "cycle", "unsure", "unresolved")
+    assert all(line.split(":")[0].split()[0] in ("unused", "god", "cycle", "unsure", "unresolved", "inside")
                for line in lines[1:])
 
 

@@ -155,17 +155,26 @@ class PythonFile:
         self.imported.add(name)
         self.result.aliases[name] = target
 
+    def root_relative(self, dotted):
+        """`<root folder>.x.y` -> `x.y` when the repo root is itself a package (the root's
+        `__init__` is module `__init__`); any other name stays as written."""
+        first, _, rest = dotted.partition(".")
+        if first != self.ctx.root.name or not self.ctx.file_exists("__init__.py"):
+            return dotted
+        return rest or "__init__"
+
     def import_module(self, item):
         alias = item.child_by_field_name("alias")
         name_node = item.child_by_field_name("name") if item.type == "aliased_import" else item
-        module = text(name_node)
+        module = self.root_relative(text(name_node))
         target = Target(name=module)
         self.add_import_ref(target, item)
         if alias is not None:
             self.bind(text(alias), target)
         else:
-            self.bind(module.partition(".")[0], Target(name=module.partition(".")[0]))
-            self.bind(module, target)
+            bound = text(name_node)
+            self.bind(bound.partition(".")[0], Target(name=self.root_relative(bound.partition(".")[0])))
+            self.bind(bound, target)
 
     def import_from(self, node):
         module = self.absolute_module(node.child_by_field_name("module_name"))
@@ -186,7 +195,7 @@ class PythonFile:
     def absolute_module(self, node):
         """Dotted module a `from X import` names, with relative dots resolved."""
         if node.type != "relative_import":
-            return text(node)
+            return self.root_relative(text(node))
         dots = len(text(first_child_of_type(node, "import_prefix")))
         package = package_of(self.ctx, self.module_id).split(".") if package_of(
             self.ctx, self.module_id) else []

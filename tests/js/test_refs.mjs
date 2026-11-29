@@ -16,7 +16,7 @@ function targetOf(p) {
     case "heading": return `${p.path}#${p.heading}`;
     case "tour": return R.target.tour(p.tour, p.step ?? null, from ?? null, to ?? null);
     case "comment": return R.target.comment(p.id);
-    default: return R.target.card(p.kind, p.id);  // spec, memo
+    default: return R.target.card(p.kind, p.id, p.line ?? null);  // spec, rule, term, memo
   }
 }
 
@@ -38,6 +38,10 @@ test("target builders write the fixture targets", () => {
   assert.equal(R.target.tour("first-steps", 2, 8), "tour first-steps step 2 lines 8");
   assert.equal(R.target.comment("c12"), "comment c12");
   assert.equal(R.target.card("memo", "ideas"), "memo ideas");
+  assert.equal(R.target.specItem("specs", "kitchen", "l2"), "spec kitchen l2");
+  assert.equal(R.target.specItem("specs", "kitchen"), "spec kitchen");
+  assert.equal(R.target.specItem("rules", "danger", "l1"), "rule danger l1");
+  assert.equal(R.target.specItem("glossary", "health", "l1"), "term health");  // a word has no lines
 });
 
 test("codeHint: unit plus offsets below its first line; no unit, no hint", () => {

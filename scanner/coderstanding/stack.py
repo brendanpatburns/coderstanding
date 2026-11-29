@@ -819,6 +819,42 @@ def dep_usage(graph):
     return {k: (refs, sorted(users)) for k, (refs, users) in usage.items()}
 
 
+INTERNAL_MODULES_SHOWN = 3
+
+
+def top_part(node):
+    """The top-level folder a repo file lives in ("" for a file at the repo root or an outside node)."""
+    if node is None or node.kind == "external" or "/" not in node.file:
+        return ""
+    return node.file.split("/", 1)[0]
+
+
+def internal_deps(graph, notes=None):
+    """One row per pair of top-level parts of the repo, "from uses to": [{from, to, import, loaded,
+    links, modules}]. `import` counts graph edges between the parts, `loaded` the hand-set
+    loaded-by links (`Notes.loaders`, DESIGN 9b); `modules` are the most used modules of `to`.
+    A part using itself is left out; with one part there are no rows."""
+    pairs = {}
+
+    def add(from_id, to_id, way):
+        from_part, to_part = top_part(graph.nodes.get(from_id)), top_part(graph.nodes.get(to_id))
+        if from_part and to_part and from_part != to_part:
+            row = pairs.setdefault((from_part, to_part), {"import": 0, "loaded": 0, "modules": Counter()})
+            row[way] += 1
+            row["modules"][graph.nodes[to_id].name] += 1
+
+    for edge in graph.edges.values():
+        add(edge.from_id, edge.to, "import")
+    for target, links in (notes.loaders(graph) if notes else {}).items():
+        for link in links:
+            add(link["from"], target, "loaded")
+    return [{"from": from_part, "to": to_part, "import": row["import"], "loaded": row["loaded"],
+             "links": row["import"] + row["loaded"],
+             "modules": [name for name, _ in sorted(row["modules"].items(), key=lambda item: (-item[1], item[0]))
+                         [:INTERNAL_MODULES_SHOWN]]}
+            for (from_part, to_part), row in sorted(pairs.items())]
+
+
 def stack_json(graph, stack, usage):
     per_dep = dep_usage(graph)
     deps = [d.to_json(per_dep) for _, d in sorted(stack.deps.items())]

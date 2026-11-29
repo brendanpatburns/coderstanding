@@ -26,13 +26,20 @@ from .checks import WARNING_HELP
 from .graph_json import external_to_json, member_to_json, write_graph
 from .layout import read_layout, update_layout
 from .apps import AppError, load_graph
+from .branch_diff import compare_branch
 from .hub import Hub
 from .offline import is_loopback
 from .notes import (FINGERPRINTED, NODE_PREFIX, STATUSES, TEXT_FIELDS, WRITABLE_FIELDS, clean_value,
                     human_author)
-from .textout import format_tour, tour_markdown, view_text
+from .stack import internal_deps
+from .textout import format_comments, format_spec_page, format_tour, tour_markdown, view_text
+from .spec_lines import split_kw
+from .spec_page import SpecPage, branch_items, save_limits
+from .spec_branches import NeedsConfirm, SpecBranches
+from .textout import format_batch_brief
 from .cards import BY_FOLDER, FIELDS as CARD_FIELDS, PRIORITIES, SPEC, Card, link_index, open_cards
 from .tours import AUDIO_TYPES, MAX_AUDIO_BYTES, open_tours
+from .comments import SPEC_KINDS, where_prefix
 from .voices import Voices
 from . import planned, progress
 from .userconfig import hosted_origin
@@ -44,12 +51,20 @@ DEFAULT_PORT = 8517
 VOICES_PATH = "/api/voices"  # the built-in (Piper) voices: GET lists them
 SPEAK_PATH = "/api/voices/speak"  # POST {voice, text} -> one WAV clip
 HUB_ROUTES = ("/api/apps", "/api/rescan", SPEAK_PATH)  # writes that need no per-app Api
+NO_SYNC_ROUTES = ("/api/layout",)  # writes the data repo does not keep (regenerated locally)
 ALIVE_PATH = "/api/alive"  # the open page's heartbeat (idle exit)
 SD_LISTEN_FDS_START = 3  # systemd socket activation: the first passed socket's fd
 LOCAL_HOSTS = (HOST, "localhost")
 JSON_TYPE = "application/json"
 APP_PATH = re.compile(r"^/api/apps/([^/]+)$")  # the app manager: DELETE (remove), PATCH (rename)
-CARD_PATH = re.compile(rf"^/api/({'|'.join(BY_FOLDER)})(?:/([^/]+?)(?:/(accept))?)?$")  # specs, memos
+CARD_PATH = re.compile(rf"^/api/({'|'.join(BY_FOLDER)})(?:/([^/]+?)(?:/(accept|keep))?)?$")  # specs, memos
+# behaviour lines of a spec or rule (DESIGN 7h): POST adds, PUT edits, DELETE removes, verbs act
+LINE_PATH = re.compile(r"^/api/(specs|rules)/([^/]+)/lines(?:/([^/]+?)(?:/(approve|reject|answer|still-true))?)?$")
+# spec branches (DESIGN 7h): GET/POST /api/branches, GET/PUT /api/branches/<id>, verbs act on a
+# branch, edits are added (POST), reworded (PUT), dropped (DELETE) or approved; batches group them
+BRANCH_PATH = re.compile(r"^/api/branches(?:/([^/]+?)(?:/(ready|draft|close|merge|rebase|code-merged|approve))?)?$")
+EDIT_PATH = re.compile(r"^/api/branches/([^/]+)/edits(?:/([^/]+?)(?:/(approve))?)?$")
+BATCH_PATH = re.compile(r"^/api/batches(?:/([^/]+?)\.txt)?$")
 COMMENT_PATH = re.compile(r"^/api/comments/([0-9a-f]+)$")  # PATCH (edit, resolve), DELETE
 TOUR_PATH = re.compile(r"^/api/tours/([^/]+?)(?:/(still-true|accept)|/audio/([^/]+))?$")
 # Browser lockdown on every response (DESIGN 18): the page may load and call only this server,
@@ -264,6 +279,17 @@ class Api:
             answer["cards"] = tracks.cards_json(name, open_cards(self.app, self.graph, notes, BY_FOLDER[folder].name))
         return answer
 
+    def diff(self, params):
+        """GET /api/diff?app=&repo=<worktree path>|branch=<name>[&base=main]: the branch's structure
+        against the base's (branch_diff.compare_branch; both maps are refreshed first, as a reading
+        command does); a plain 400 when nothing can be compared."""
+        try:
+            return compare_branch(self.app, params.get("repo", [""])[0] or None,
+                                  params.get("branch", [""])[0] or None, params.get("base", ["main"])[0] or "main",
+                                  params.get("against_now", [""])[0] in ("1", "true"))
+        except AppError as error:
+            raise ValueError(str(error)) from error
+
     def plan_write(self, change):
         """One planned-item write as the human: `change(hand graph, notes)` -> result; notes are
         saved unless the result asks first (a name that matches real code)."""
@@ -445,7 +471,202 @@ class Api:
         return self.card_write(folder, lambda cards: {"deleted": card_id, "moved": cards.delete(card_id)})
 
     def accept_card(self, folder, card_id, body):
-        return self.card_write(folder, lambda cards: cards.accept(card_id, body.get("fields"), by=self.human))
+        """POST .../accept: the AI draft fields become the person's, or a removal request is
+        approved (the card is deleted: answers like DELETE)."""
+        def change(cards):
+            if cards.get(card_id).remove:
+                return {"deleted": card_id, "moved": cards.approve_removal(card_id)}
+            return cards.accept(card_id, body.get("fields"), by=self.human)
+        return self.card_write(folder, change)
+
+    def keep_card(self, folder, card_id):
+        """POST .../keep: drop a removal request, the card stays."""
+        return self.card_write(folder, lambda cards: cards.keep(card_id))
+
+    # the specs page (DESIGN 7h): lines, review queue, rules, glossary, limits
+    def spec_page(self):
+        self.refresh()
+        return SpecPage(self.app, self.graph, self.notes)
+
+    def spec_page_json(self, branch=None):
+        """The Specs tab's data: main with each line's open-branch edits, or (`branch`) one
+        branch's view (main + its edits as diff rows)."""
+        page = self.spec_page()
+        branches = SpecBranches(self.app.data, page)
+        if branch:
+            return branches.branch_view(page.json(), branch)
+        return branches.pending_on_main(page.json())
+
+    # spec branches (DESIGN 7h): the page is a person, so it may mark Ready, merge and close
+    def branches(self):
+        return SpecBranches(self.app.data, self.spec_page())
+
+    def branch_list(self):
+        return self.branches().list_json()
+
+    def branch(self, branch_id):
+        return self.branches().branch_json(branch_id)
+
+    def branch_write(self, change):
+        """Run change(branches) under the cards lock; answers the branch (or the list)."""
+        with self.cards_lock:
+            branches = self.branches()
+            answer = change(branches)
+            if answer is None:
+                return branches.list_json()
+            return branches.branch_json(answer)
+
+    def post_branch(self, body):
+        """POST /api/branches {title, why?, from_comment?}: a new Draft branch as the viewer's user;
+        `from_comment` = for that comment (or join the open branch that already edits its line or
+        card), with the reply and branch link posted in its thread (SpecBranches.from_comment)."""
+        if body.get("from_comment"):
+            with self.tours_lock:
+                return self.branch_write(lambda b: b.from_comment(
+                    self.tours().comments, str(body["from_comment"]), body.get("title"), self.human, False,
+                    body.get("why") or "")[0].id)
+        return self.branch_write(lambda b: b.create(body.get("title"), body.get("why") or "", self.human).id)
+
+    def put_branch(self, branch_id, body):
+        """PUT /api/branches/<id> {title?, why?, code?: {worktree?, branch?}}."""
+        return self.branch_write(lambda b: b.update(branch_id, body.get("title"), body.get("why"), body.get("code")).id)
+
+    def branch_verb(self, branch_id, verb, body):
+        """POST /api/branches/<id>/ready|draft|close|merge|rebase|code-merged|approve {edit?, confirm?}
+        (approve = every AI edit of the branch, the branch's Approve all). A merge with open items
+        answers 409 {error, needs_confirm, warnings} unless confirm is true. An AI's merge sends
+        {ai: true, asked: <comment id>}: the same check as the CLI's `--merge --asked`
+        (`Comments.merge_asker`; the person who asked approves, no confirm)."""
+        def change(branches):
+            if verb == "approve":
+                branches.approve_edits(branch_id, self.human)
+            elif verb == "merge" and (body.get("ai") or body.get("asked")):
+                if not body.get("asked") or body.get("confirm"):
+                    raise ValueError("an AI merges only when a person asked it to: send {ai: true, asked: <their "
+                                     "merge comment id>} (no confirm: only a branch with nothing open)")
+                asker = self.tours().comments.merge_asker(str(body["asked"]), branch_id)
+                branches.merge(branch_id, asker, asked_in=str(body["asked"]))
+            elif verb == "merge":
+                branches.merge(branch_id, self.human, bool(body.get("confirm")))
+            elif verb == "code-merged":
+                branches.set_code_merged(branch_id, self.human)
+            elif verb == "rebase":
+                branches.rebase(branch_id, body.get("edit") or None)
+            else:
+                branches.set_state(branch_id, {"close": "closed"}.get(verb, verb))
+            return branch_id
+        return self.branch_write(change)
+
+    def post_edit(self, branch_id, body):
+        """POST /api/branches/<id>/edits {kind, folder?, card, line?, after?, links?, after_line?,
+        title?, text?, parent?} (kind build + whole: every unbuilt line of the card and under it);
+        {items: [{folder, card, line?}]} builds many picked lines at once."""
+        def change(branches):
+            if body.get("items") is not None:
+                if not isinstance(body["items"], list):
+                    raise ValueError("items must be a list of {folder, card, line?}")
+                for item in body["items"]:
+                    if item.get("line"):
+                        branches.add_edit(branch_id, "build", self.human, folder=item.get("folder") or "specs",
+                                          card=item.get("card"), line=item["line"])
+                    else:
+                        branches.build_edits(branch_id, item.get("folder") or "specs", item.get("card"), self.human)
+                return branch_id
+            kind = body.get("kind")
+            if kind == "build" and body.get("whole"):
+                branches.build_edits(branch_id, body.get("folder") or "specs", body.get("card"), self.human)
+                return branch_id
+            fields = {k: body[k] for k in ("folder", "card", "line", "after", "links", "after_line", "title",
+                                            "text", "parent") if body.get(k) is not None}
+            branches.add_edit(branch_id, kind, self.human, **fields)
+            return branch_id
+        return self.branch_write(change)
+
+    def edit_write(self, branch_id, edit_id, verb, method, body):
+        def change(branches):
+            if method == "DELETE":
+                branches.drop_edit(branch_id, edit_id)
+            elif verb == "approve":
+                branches.approve_edit(branch_id, edit_id, self.human)
+            else:
+                branches.change_edit(branch_id, edit_id, self.human, after=body.get("after"), links=body.get("links"),
+                                     title=body.get("title"), text=body.get("text"))
+            return branch_id
+        return self.branch_write(change)
+
+    def post_batch(self, body):
+        """POST /api/batches {title, branches: [ids in order], code: one|each|none}."""
+        return self.branch_write(lambda b: b.make_batch(body.get("title"), body.get("branches"),
+                                                        body.get("code") or "none", self.human) and None)
+
+    def batch_brief(self, batch_id):
+        """GET /api/batches/<id>.txt: the batch as a brief for an AI (= `branch --brief`)."""
+        branches = self.branches()
+        return format_batch_brief(self.app.name, branches, branches.get_batch(batch_id))
+
+    def spec_page_text(self):
+        return format_spec_page(self.app.name, self.spec_page().json(),
+                                self.tours().comments.select(kinds=SPEC_KINDS))
+
+    def line_write(self, folder, card_id, line_id, verb, method, body):
+        """One line route as the viewer's user; answers the whole page (the roll-ups change)."""
+        if not isinstance(body, dict):
+            raise ValueError("send a JSON object")
+        def text_parts():
+            if "line" in body:  # "WHEN x → y" in one string
+                return split_kw(body["line"])
+            return body.get("kw"), body.get("text")
+        with self.cards_lock:
+            cards = self.cards(folder)
+            if not line_id and method == "POST":
+                kw, text = text_parts()
+                position = body.get("position")
+                if position is not None and type(position) is not int:
+                    raise ValueError("position must be a number")
+                cards.add_line(card_id, kw or "WHEN", text, self.human, links=body.get("links") or [],
+                               position=position)
+            elif line_id and not verb and method == "PUT":
+                kw, text = text_parts()
+                cards.edit_line(card_id, line_id, self.human, kw=kw, text=text, links=body.get("links"))
+            elif line_id and not verb and method == "DELETE":
+                cards.delete_line(card_id, line_id)  # the page is a person (self.human)
+            elif verb == "approve":
+                cards.approve_line(card_id, line_id, self.human)
+            elif verb == "reject":
+                cards.reject_line(card_id, line_id)
+            elif verb == "answer":
+                cards.answer_line(card_id, line_id, body.get("answer"))
+            elif verb == "still-true":
+                cards.line_still_true(card_id, line_id)
+            else:
+                raise ValueError("no such line route")
+        return self.spec_page_json()
+
+    def spec_approve(self, body):
+        """POST /api/specpage/approve {items: [{folder, card, line?}]} or {branch: card id, folder?: specs|rules}."""
+        with self.cards_lock:
+            page = self.spec_page()
+            if body.get("branch"):
+                top = "rules" if body.get("folder") == "rules" else "tree"
+                nodes = {n["id"]: n for n in self.walk_nodes(page.json()[top])}
+                if body["branch"] not in nodes:
+                    raise KeyError(f"no {'rule' if top == 'rules' else 'spec'} {body['branch']}")
+                items = branch_items(nodes[body["branch"]])
+            else:
+                items = body.get("items")
+            answer = page.approve(items, self.human)
+        return {**answer, "page": self.spec_page_json()}
+
+    @staticmethod
+    def walk_nodes(nodes):
+        for node in nodes:
+            yield node
+            yield from Api.walk_nodes(node["children"])
+
+    def spec_limits(self, body):
+        """PUT /api/specpage/limits {limits?: {name: n}, how_words?: [word]}."""
+        save_limits(self.app, body.get("limits"), body.get("how_words"))
+        return self.spec_page_json()
 
     def linked(self, params):
         """GET /api/linked?at=<class id or A→B>: the specs and memos linking it (cards.link_index)."""
@@ -459,10 +680,29 @@ class Api:
         hits = [h for h in find(self.graph, self.notes, words) if h["unit"][1] is None][:20]
         return {"classes": [{"id": h["unit"][0], "name": self.graph.nodes[h["unit"][0]].name,
                              "file": h["file"], "kind": h["kind"]} for h in hits]}
-    # comments (DESIGN 7d): threads on tours and their steps
-    def comments(self, target=""):
-        """{me, comments}: every comment under `target` (a prefix such as `tour:<id>`)."""
-        return {"me": self.human, "comments": self.tours().comments.list_json(target)}
+    # comments (DESIGN 7d): threads on every kind (comments.app_comments)
+    @staticmethod
+    def comment_filters(params):
+        """(where, by, state, ai) of GET /api/comments[.txt]: `target=<prefix>` (the item form)
+        = everything under it, resolved and AI threads too; else `where=<area|target prefix>`,
+        `by=` (repeat), `state=open|resolved|all` (default open), `ai=1` as `comments <app>`."""
+        if "target" in params:
+            return params["target"][0], (), "all", True
+        one = lambda name, default="": params.get(name, [default])[0]
+        return (where_prefix(one("where").split()), tuple(params.get("by", [])),
+                one("state", "open"), one("ai") == "1")
+
+    def comments(self, params):
+        """{me, comments, counts}: Comments.select with the query's filters."""
+        return {"me": self.human, **self.tours().comments.select(*self.comment_filters(params))}
+
+    def comments_text(self, params):
+        """GET /api/comments.txt (Copy for AI) = `comments <app> [WHERE] ...` as text."""
+        where, by, state, ai = self.comment_filters(params)
+        shown = params.get("target", params.get("where", [""]))[0]
+        label = " · ".join(filter(None, [shown, "by " + ", ".join(by) if by else ""]))
+        return format_comments(self.app.name, self.tours().comments.select(where, by, state, ai),
+                               label, areas=not where)
 
     def comment_write(self, change):
         """Run change(store, me) under the lock; answers the comment and its item's comments."""
@@ -475,10 +715,12 @@ class Api:
                     "comments": found}
 
     def post_comment(self, body):
-        """New comment `{target, text, line?, quote?}` or reply `{parent, text}`."""
+        """New comment `{target, text, line?, quote?, want?, to?}` or reply `{parent, text,
+        want?}`."""
         return self.comment_write(lambda store, me: store.add(
             body.get("target"), body.get("text"), me, parent=body.get("parent"),
-            line=body.get("line"), quote=body.get("quote")))
+            line=body.get("line"), quote=body.get("quote"), want=body.get("want"),
+            to=body.get("to")))
 
     def patch_comment(self, comment_id, body):
         """`{text}` edits your own comment; `{resolved: true|false}` resolves or reopens its thread."""
@@ -494,7 +736,7 @@ class Api:
         return self.comment_write(lambda store, me: store.delete(comment_id, me))
 
     def stack(self):
-        return self.graph.stack
+        return {**self.graph.stack, "internal": internal_deps(self.graph, self.notes)}
 
     def layout(self):
         return {"items": [item for _, item in sorted(read_layout(self.state_dir).items())]}
@@ -629,7 +871,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_error_json(HTTPStatus.FORBIDDEN, "unknown host name")
         params = parse_qs(url.query)
         if url.path == ALIVE_PATH:
-            return self.send_json({"alive": True})
+            return self.send_json({"alive": True, "sync": self.hub.sync.statuses()})
         if url.path == "/api/apps":
             return self.send_json(self.hub.listing(details=params.get("details") == ["1"]))
         if url.path == VOICES_PATH:
@@ -659,6 +901,22 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(self.api.layout())
         if path == "/api/fields":
             return self.send_json(self.api.fields())
+        if path == "/api/specpage":
+            try:
+                return self.send_json(self.api.spec_page_json(params.get("branch", [""])[0] or None))
+            except KeyError as error:
+                return self.send_error_json(HTTPStatus.NOT_FOUND, error.args[0])
+        branch = BRANCH_PATH.match(path)
+        batch = BATCH_PATH.match(path)
+        if (branch and not branch[2]) or (batch and batch[1]):
+            try:
+                if batch:
+                    return self.send_text(self.api.batch_brief(unquote(batch[1])))
+                return self.send_json(self.api.branch(unquote(branch[1])) if branch[1] else self.api.branch_list())
+            except KeyError as error:
+                return self.send_error_json(HTTPStatus.NOT_FOUND, error.args[0])
+        if path == "/api/specpage.txt":
+            return self.send_text(self.api.spec_page_text())
         card = CARD_PATH.match(path)
         if card and not card[3]:
             if not card[2]:
@@ -675,10 +933,14 @@ class Handler(SimpleHTTPRequestHandler):
             return self.send_json(self.api.progress(params))
         if path == "/api/find":
             return self.send_json(self.api.find_classes(params))
+        if path == "/api/diff":
+            return self.send_json(self.api.diff(params))
         if path == "/api/tours":
             return self.send_json(self.api.tour_list(params))
         if path == "/api/comments":
-            return self.send_json(self.api.comments(params.get("target", [""])[0]))
+            return self.send_json(self.api.comments(params))
+        if path == "/api/comments.txt":
+            return self.send_text(self.api.comments_text(params))
         if path == "/api/ref":
             answer = self.api.ref(params)
             return self.send_json(answer, HTTPStatus.OK if answer["ok"] else HTTPStatus.NOT_FOUND)
@@ -733,6 +995,48 @@ class Handler(SimpleHTTPRequestHandler):
             return (lambda body: self.api.put_tour(tour_id, body)), (JSON_TYPE,)
         return None
 
+    def line_action(self, method, path):
+        """(action, accepted body types) of a behaviour-line or specs-page write route, or None."""
+        if path == "/api/specpage/approve" and method == "POST":
+            return (lambda body: self.api.spec_approve(body)), (JSON_TYPE,)
+        if path == "/api/specpage/limits" and method == "PUT":
+            return (lambda body: self.api.spec_limits(body)), (JSON_TYPE,)
+        match = LINE_PATH.match(path)
+        if not match:
+            return None
+        folder, card_id = match[1], unquote(match[2])
+        line_id, verb = match[3] and unquote(match[3]), match[4]
+        if (method, bool(line_id), bool(verb)) not in (("POST", False, False), ("PUT", True, False),
+                                                      ("DELETE", True, False), ("POST", True, True)):
+            return None
+        types = None if method == "DELETE" else (JSON_TYPE,)
+        return (lambda body: self.api.line_write(folder, card_id, line_id, verb, method, body or {})), types
+
+    def branch_action(self, method, path):
+        """(action, accepted body types) of a spec-branch write route, or None (DESIGN 7h)."""
+        if BATCH_PATH.match(path) and path == "/api/batches" and method == "POST":
+            return (lambda body: self.api.post_batch(body)), (JSON_TYPE,)
+        edit = EDIT_PATH.match(path)
+        if edit:
+            branch_id, edit_id, verb = unquote(edit[1]), edit[2] and unquote(edit[2]), edit[3]
+            if not edit_id and method == "POST":
+                return (lambda body: self.api.post_edit(branch_id, body)), (JSON_TYPE,)
+            if edit_id and (method, bool(verb)) in (("PUT", False), ("DELETE", False), ("POST", True)):
+                return (lambda body: self.api.edit_write(branch_id, edit_id, verb, method, body or {})), \
+                    None if method == "DELETE" else (JSON_TYPE,)
+            return None
+        branch = BRANCH_PATH.match(path)
+        if not branch:
+            return None
+        branch_id, verb = branch[1] and unquote(branch[1]), branch[2]
+        if not branch_id and method == "POST":
+            return (lambda body: self.api.post_branch(body)), (JSON_TYPE,)
+        if branch_id and verb and method == "POST":
+            return (lambda body: self.api.branch_verb(branch_id, verb, body or {})), (JSON_TYPE,)
+        if branch_id and not verb and method == "PUT":
+            return (lambda body: self.api.put_branch(branch_id, body)), (JSON_TYPE,)
+        return None
+
     def card_action(self, method, path):
         """(action, accepted body types) of a spec/memo write route, or None (DESIGN 7, 7d)."""
         match = CARD_PATH.match(path)
@@ -741,8 +1045,10 @@ class Handler(SimpleHTTPRequestHandler):
         folder, card_id, verb = match[1], match[2] and unquote(match[2]), match[3]
         if not card_id and method == "POST":
             return (lambda body: self.api.put_card(folder, None, body)), (JSON_TYPE,)
-        if card_id and verb and method == "POST":
+        if card_id and verb == "accept" and method == "POST":
             return (lambda body: self.api.accept_card(folder, card_id, body)), (JSON_TYPE,)
+        if card_id and verb == "keep" and method == "POST":
+            return (lambda _: self.api.keep_card(folder, card_id)), None
         if card_id and not verb and method == "PUT":
             return (lambda body: self.api.put_card(folder, card_id, body)), (JSON_TYPE,)
         if card_id and not verb and method == "DELETE":
@@ -824,7 +1130,9 @@ class Handler(SimpleHTTPRequestHandler):
         params = parse_qs(url.query)
         found = dict(zip(pairs[::2], pairs[1::2])).get(url.path)
         found = (found, (JSON_TYPE,)) if found else (
-            self.tour_action(method, url.path, params) or self.card_action(method, url.path)
+            self.tour_action(method, url.path, params) or self.line_action(method, url.path)
+            or self.branch_action(method, url.path)
+            or self.card_action(method, url.path)
             or self.comment_action(method, url.path, params)
             or self.app_action(method, url.path, params))
         if found is None:
@@ -848,8 +1156,12 @@ class Handler(SimpleHTTPRequestHandler):
             if isinstance(result, RawBody):
                 return self.send_text(result.data, result.content_type)
             self.send_json(result)
+            if per_app and url.path not in NO_SYNC_ROUTES:  # the one auto-sync hook for every viewer write
+                self.hub.sync.touch(self.api.app, self.api.human)
         except AppError as error:
             self.send_error_json(HTTPStatus.BAD_REQUEST, str(error))
+        except NeedsConfirm as error:  # a merge with open items: the page asks first
+            self.send_json({"error": str(error), "needs_confirm": True, "warnings": error.warnings}, HTTPStatus.CONFLICT)
         except PermissionError as error:  # e.g. editing someone else's comment
             self.send_error_json(HTTPStatus.FORBIDDEN, str(error))
         except (ValueError, KeyError, TypeError, AttributeError) as error:

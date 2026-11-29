@@ -32,7 +32,10 @@ from .apps import AppError, find_id
 from .items import (Item, ItemError, ItemStore, check_id, focus_ids, free_id, stored_target,
                     slug, unknown_targets)
 from .tours import open_tours
-from .notes import AI_AUTHOR, ARROW, FUNCTION_SEP, HUMAN_AUTHOR
+from .notes import AI_AUTHOR, ARROW, FUNCTION_SEP, HUMAN_AUTHOR, edge_key, function_key, node_key
+from .planned import is_built
+from .spec_lines import LINE_PATTERN, Line, check_text, dump_body, next_id, parse_body, split_kw
+from .testcode import covering_tests, function_test_index, index_tests
 
 PRIORITIES = ("high", "medium", "low")  # work priority and importance share one scale
 FIELDS = ("title", "stage", "priority", "importance", "level", "parent", "links", "text")
@@ -49,12 +52,17 @@ class Kind:
     stages: tuple  # the workflow, in order
     default_stage: str  # a card with no stage set is in this one
     old_stages: dict = field(default_factory=dict)  # values of older files -> stages
+    has_lines: bool = False  # the body holds behaviour lines (spec_lines.py, DESIGN 7h)
 
 
 SPEC = Kind("spec", "specs", ("idea", "todo", "in-progress", "review", "implemented", "dropped"),
-            "idea", {"planned": "todo", "doing": "in-progress", "done": "implemented"})
+            "idea", {"planned": "todo", "doing": "in-progress", "done": "implemented"}, has_lines=True)
 MEMO = Kind("memo", "memos", ("todo", "in-progress", "done", "na"), "na")
-KINDS = {k.name: k for k in (SPEC, MEMO)}
+# The specs page (DESIGN 7h): rules hold lines true everywhere (written once, named in lines as
+# [[Rule title]]); glossary terms give a shared word one meaning (title = the word, text = it).
+RULE = Kind("rule", "rules", ("active", "dropped"), "active", has_lines=True)
+TERM = Kind("term", "glossary", ("active", "dropped"), "active")
+KINDS = {k.name: k for k in (SPEC, MEMO, RULE, TERM)}
 BY_FOLDER = {k.folder: k for k in KINDS.values()}
 
 
@@ -82,6 +90,8 @@ class Card:
     order: int = None  # place among its siblings (None: after the ordered ones, by title)
     by: str = HUMAN_AUTHOR
     ai: set = field(default_factory=set)  # fields still AI drafts
+    lines: list = field(default_factory=list)  # spec_lines.Line, for kinds with lines
+    remove: str = ""  # the AI's reason to delete the whole card: a removal request for a person
 
 
 def check_fields(kind, values):
@@ -123,12 +133,16 @@ def card_from_item(kind, item):
               "priority": meta.get("priority"), "importance": meta.get("importance"),
               "level": meta.get("level"), "parent": meta.get("parent"),
               "links": [str(c) for c in meta.get("links") or []], "text": item.body.strip()}
+    lines = []
+    if kind.has_lines:
+        values["text"], lines = parse_body(item.body, HUMAN_AUTHOR)
     try:
         values = check_fields(kind, values)
     except ValueError as error:
         raise ItemError(f"{kind.name} {item.id}: {error}") from error
     order = meta.get("order")
-    return Card(item.id, **values, order=order if type(order) is int else None, by=by, ai=ai)
+    return Card(item.id, **values, order=order if type(order) is int else None, by=by, ai=ai,
+                lines=lines, remove=" ".join(str(meta.get("remove") or "").split()))
 
 
 def card_to_item(card):
@@ -140,7 +154,9 @@ def card_to_item(card):
     meta["by"] = card.by
     if card.ai:
         meta["ai"] = [f for f in FIELDS if f in card.ai]
-    return Item(card.id, meta, card.text)
+    if card.remove:
+        meta["remove"] = card.remove
+    return Item(card.id, meta, dump_body(card.text, card.lines))
 
 
 def priority_rank(value):
@@ -170,6 +186,30 @@ class Cards:
 
     def stage(self, card):
         return card.stage or self.kind.default_stage
+
+    # --- comments (comments.py, DESIGN 7d): `spec:<id>[#<line id>]`, the hooks it asks a kind for
+
+    def comment_card_line(self, rest):
+        """(card, line or None) of `<id>[#<line id>]`; card None when gone, line None when the
+        target is the card or its line is gone."""
+        card_id, _, line_id = rest.partition("#")
+        card = self.cards.get(card_id)
+        line = next((l for l in card.lines if l.id == line_id), None) if card and line_id else None
+        return card, line
+
+    def comment_exists(self, rest):
+        card, line = self.comment_card_line(rest)
+        return card is not None and ("#" not in rest or line is not None)
+
+    def comment_anchor(self, rest):
+        return None  # spec lines name code, they are not code: no line comments in them
+
+    def comment_place(self, rest):
+        card, line = self.comment_card_line(rest)
+        if card is None:
+            return None
+        return {"title": card.title, "part": rest.partition("#")[2],
+                "words": f"{line.kw} {line.text}" if line else ""}
 
     # --- the tree ---
 
@@ -262,7 +302,8 @@ class Cards:
             raise ValueError(f"sort must be one of {', '.join(SORTS)}, got {sort!r}")
         words = [w.lower() for w in query.split() if w]
         hits = [c for c in self.cards.values()
-                if all(w in " ".join([c.id, c.title, c.text, *c.links]).lower() for w in words)
+                if all(w in " ".join([c.id, c.title, c.text, *c.links, *(l.text for l in c.lines)]).lower()
+                       for w in words)
                 and (stage is None or self.stage(c) == stage)
                 and (priority is None or c.priority == priority)
                 and (importance is None or c.importance == importance)]
@@ -323,11 +364,16 @@ class Cards:
                 "priority": card.priority, "importance": card.importance,
                 "links": card.links, "text": card.text, "order": card.order,
                 "by": card.by, "ai": bool(card.ai), "ai_fields": [f for f in FIELDS if f in card.ai],
+                "remove": card.remove,
                 "path": [{"id": s.id, "title": s.title} for s in self.path(card)],
                 "children": [c.id for c in self.children(card.id)],
                 "unknown_links": self.unknown_links(card),
                 "focus": focus_ids(self.graph, self.notes, card.links),
-                "problems": self.problems(card)}
+                "problems": self.problems(card),
+                "lines": [{"id": l.id, "kw": l.kw, "text": l.text, "by": l.by, "ai": l.ai,
+                           "draft": l.draft, "links": l.links, "suggest": l.suggest,
+                           "remove": l.remove, "why": l.why, "ask": l.ask, "answer": l.answer, "conflict": l.conflict}
+                          for l in card.lines]}
 
     def hit_json(self, card):
         return {"kind": self.kind.name, "id": card.id, "title": card.title,
@@ -393,6 +439,9 @@ class Cards:
         if card_id in self.broken:
             raise ValueError(f"{card_id}.md cannot be read; fix the file first: {self.broken[card_id]}")
         values = check_fields(self.kind, values)
+        if self.kind.has_lines and any(LINE_PATTERN.match(row.strip()) for row in values.get("text", "").splitlines()):
+            raise ValueError("the text cannot hold behaviour lines (- WHEN ...): add them as lines, "
+                             "so they wait for a person's approval")
         if "links" in values:
             values["links"] = list(dict.fromkeys(self.short_link(c.strip()) for c in values["links"]))
         for name in ("text", "title"):
@@ -406,7 +455,7 @@ class Cards:
                 raise ValueError(f"a new {self.kind.name} needs a title")
             card = Card(card_id, values["title"], by=by)
         else:
-            card = Card(**{**vars(old), "links": list(old.links), "ai": set(old.ai)})
+            card = Card(**{**vars(old), "links": list(old.links), "ai": set(old.ai), "lines": list(old.lines)})
         kept = []
         for name, value in values.items():
             if old is not None and getattr(old, name) == value:
@@ -447,8 +496,15 @@ class Cards:
                 if sibling.id != skip:
                     self.store.write(card_to_item(sibling))
 
+    def ai_draft_only(self, card):
+        """True when no person ever touched the card: every filled field and every line is still
+        an AI draft (an old AI draft card that `specs --move-ai-drafts` moves into a branch)."""
+        return all(f in card.ai for f in FIELDS if not is_empty(getattr(card, f))) \
+            and all(line.ai for line in card.lines)
+
     def delete(self, card_id):
-        """Delete a card; its children move up to its parent, in its place. Returns their ids."""
+        """Delete a card (a person, or a merge); its children move up to its parent, in its
+        place. Returns their ids. An AI never deletes on main: it drops its own branch edit."""
         card = self.get(card_id)
         parent = self.parent_of(card)
         siblings = self.children(parent.id) if parent else self.roots()
@@ -462,9 +518,37 @@ class Cards:
         self.renumber([*siblings[:at], *kids, *siblings[at + 1:]])
         return [k.id for k in kids]
 
+    def suggest_removal(self, card_id, why):
+        """The AI asks a person to delete a card (`why` is required); a person approves it with
+        `approve_removal` or keeps the card with `keep`."""
+        card = self.get(card_id)
+        card.remove = " ".join(str(why or "").split())
+        if not card.remove:
+            raise ValueError("a removal request needs a reason: --why \"...\"")
+        self.store.write(card_to_item(card))
+        return card
+
+    def approve_removal(self, card_id):
+        """A person approves a card's removal request: the card is deleted (children move up)."""
+        if not self.get(card_id).remove:
+            raise ValueError(f"{self.kind.name} {card_id} has no removal request")
+        return self.delete(card_id)
+
+    def keep(self, card_id):
+        """A person drops a card's removal request: the card stays."""
+        card = self.get(card_id)
+        if not card.remove:
+            raise ValueError(f"{self.kind.name} {card_id} has no removal request")
+        card.remove = ""
+        self.store.write(card_to_item(card))
+        return card
+
     def accept(self, card_id, fields=None, by=HUMAN_AUTHOR):
         """Make the AI draft fields (default: all) `by`'s."""
         card = self.get(card_id)
+        if card.remove:
+            raise ValueError(f"{self.kind.name} {card_id} has a removal request: approve it (it "
+                             "deletes the card) or keep the card first")
         if fields is not None and (not isinstance(fields, list)
                                    or not set(fields) <= set(FIELDS)):
             raise ValueError(f"fields must be some of {', '.join(FIELDS)}")
@@ -472,6 +556,210 @@ class Cards:
         card.by = by
         self.store.write(card_to_item(card))
         return card
+
+    # --- behaviour lines (spec_lines.py, DESIGN 7h) ---
+    # Only a person approves. An AI's word changes are branch edits (spec_branches.py, DESIGN 7h);
+    # on main it only asks or notes a conflict. A merge applies its edits through these operations.
+
+    def lines_card(self, card_id):
+        if not self.kind.has_lines:
+            raise ValueError(f"a {self.kind.name} has no behaviour lines")
+        return self.get(card_id)
+
+    def line(self, card, line_id):
+        for line in card.lines:
+            if line.id == line_id:
+                return line
+        raise KeyError(f"no line {line_id} in {self.kind.name} {card.id}")
+
+    def save(self, card):
+        self.store.write(card_to_item(card))
+
+    def clean_links(self, links):
+        if not isinstance(links, (list, tuple)) or not all(isinstance(t, str) for t in links):
+            raise ValueError("links must be a list of targets (Name, A>B, Name#function)")
+        return list(dict.fromkeys(self.short_link(t.strip()) for t in links if t.strip()))
+
+    def target_key(self, target):
+        """The fingerprint key of a link (`node:A`, `edge:A→B`, `node:A#f`), or None if unknown."""
+        found = stored_target(self.graph, self.notes, target)
+        if not found:
+            return None
+        kind, *ids = found
+        return edge_key(*ids) if kind == "edge" else function_key(*ids) if kind == "function" \
+            else node_key(ids[0])
+
+    def stamp(self, line):
+        """Remember the links' code as it is now (approve, Still true): later changes are stale."""
+        line.fp = {t: fp for t in line.links
+                   if (key := self.target_key(t)) and (fp := self.graph.fingerprints.get(key))}
+        line.recheck = False
+
+    def stale_links(self, line):
+        """The links whose code changed since a person approved the line."""
+        return [t for t, fp in sorted(line.fp.items())
+                if (key := self.target_key(t)) and (now := self.graph.fingerprints.get(key))
+                and now != fp]
+
+    def reality(self, line, tests_index=None):
+        """(state, test files) of a line's code: `none` (no known code linked), `planned` (linked
+        code not built yet: a stub), `built`, or `tested` (built, and a test uses it)."""
+        found = [f for t in line.links if (f := stored_target(self.graph, self.notes, t))]
+        if not found:
+            return "none", []
+        functions, classes = tests_index or (function_test_index(self.graph), index_tests(self.graph))
+        built, tests = True, set()
+        for kind, *ids in found:
+            node = self.graph.nodes[ids[0]]
+            if kind == "function":
+                members = [m for m in node.members if m.name == ids[1]]
+                built = built and is_built(node) and any(is_built(m) for m in members)
+                tests |= functions.get((ids[0], ids[1])) or set(covering_tests(self.graph, ids[0], classes))
+            else:
+                built = built and (kind == "edge" or is_built(node))
+                tests |= set(covering_tests(self.graph, ids[0], classes))
+        if not built:
+            return "planned", []
+        return ("tested" if tests else "built"), sorted(tests)
+
+    def add_line(self, card_id, kw, text, by=HUMAN_AUTHOR, ai=False, links=(), why="", position=None):
+        """A new line as `by`: a person's is approved at once, an AI's is a draft."""
+        card = self.lines_card(card_id)
+        kw, text = check_text(kw, text)
+        line = Line(next_id(card.lines), kw, text, by, ai=ai, links=self.clean_links(list(links)),
+                    why=" ".join(str(why or "").split()))
+        if not ai:
+            self.stamp(line)
+        at = len(card.lines) if position is None else max(0, min(int(position), len(card.lines)))
+        card.lines.insert(at, line)
+        self.save(card)
+        return line
+
+    def edit_line(self, card_id, line_id, by=HUMAN_AUTHOR, kw=None, text=None, links=None):
+        """Reword and/or relink a line. A person's edit approves it (and asks for a recheck when
+        it was built: the code may not match the new words). An AI only relinks (`links`)."""
+        card = self.lines_card(card_id)
+        line = self.line(card, line_id)
+        if kw is not None or text is not None:
+            new = check_text(kw or line.kw, line.text if text is None else text)
+            if new != (line.kw, line.text):
+                was_built = line.approved and bool(line.fp)
+                line.kw, line.text = new
+                line.suggest, line.remove = [], False
+                line.by, line.ai, line.draft, line.why = by, False, False, ""
+                line.recheck = line.recheck or was_built
+        if links is not None:
+            line.links = self.clean_links(links)
+            if line.approved:
+                recheck = line.recheck
+                self.stamp(line)
+                line.recheck = recheck
+        self.save(card)
+        return line
+
+    def approve_line(self, card_id, line_id, by=HUMAN_AUTHOR):
+        """A person approves a line: its suggestion is applied (one line = a rewrite, several = a
+        split into lines after it), it stops being a draft, and its code is remembered. A removal
+        request deletes the line instead. Returns the lines approved ([] after a removal)."""
+        card = self.lines_card(card_id)
+        line = self.line(card, line_id)
+        if line.open_question:
+            raise ValueError(f"line {line_id} has an open question: answer it first")
+        done = [line]
+        if line.remove:
+            card.lines.remove(line)
+            self.save(card)
+            return []
+        if line.suggest:
+            parts = [check_text(*split_kw(s)) for s in line.suggest]
+            was_built = bool(line.fp)
+            line.kw, line.text = parts[0]
+            line.by = AI_AUTHOR
+            at = card.lines.index(line)
+            for kw, text in parts[1:]:
+                extra = Line(next_id(card.lines), kw, text, AI_AUTHOR, links=list(line.links))
+                at += 1
+                card.lines.insert(at, extra)
+                done.append(extra)
+            for each in done:
+                each.ai = each.draft = False
+                each.suggest, each.why = [], ""
+                self.stamp(each)
+                each.recheck = was_built
+        else:
+            line.ai = line.draft = False
+            self.stamp(line)
+        self.save(card)
+        return done
+
+    def reject_line(self, card_id, line_id):
+        """Drop a line's suggestion or removal request (the person keeps their words), or an AI
+        draft line. Returns the line, or None when it was deleted."""
+        card = self.lines_card(card_id)
+        line = self.line(card, line_id)
+        if line.suggest or line.remove:
+            line.suggest, line.remove, line.why = [], False, ""
+        elif line.ai:
+            card.lines.remove(line)
+            line = None
+        else:
+            raise ValueError(f"line {line_id} is not an AI draft and has no suggestion: delete it instead")
+        self.save(card)
+        return line
+
+    def answer_line(self, card_id, line_id, answer):
+        card = self.lines_card(card_id)
+        line = self.line(card, line_id)
+        if not line.ask:
+            raise ValueError(f"line {line_id} has no question")
+        answer = " ".join(str(answer or "").split())
+        if not answer:
+            raise ValueError("an answer needs text")
+        line.answer = answer
+        self.save(card)
+        return line
+
+    def line_still_true(self, card_id, line_id):
+        """The line still matches its code: remember the code as it is now, clear the recheck."""
+        card = self.lines_card(card_id)
+        line = self.line(card, line_id)
+        self.stamp(line)
+        self.save(card)
+        return line
+
+    def delete_line(self, card_id, line_id):
+        """Delete a line (a person, or a merge; an AI drops its own branch edit instead)."""
+        card = self.lines_card(card_id)
+        line = self.line(card, line_id)
+        card.lines.remove(line)
+        self.save(card)
+
+    def note_line(self, card_id, line_id, suggest=None, why=None, ask=None, conflict=None, remove=None):
+        """The AI's notes on a line (None = unchanged): `ask` (a new question clears the answer)
+        and `conflict` ("" clears) are the AI's only writes on main; `suggest` lines ("WHEN x →
+        y", several = a split; [] clears), `remove` (True asks a person to delete the line, needs
+        a `why`; False clears) and `why` are how a merge applies an AI's change (and how old AI
+        drafts were kept on main, before `specs --move-ai-drafts`)."""
+        card = self.lines_card(card_id)
+        line = self.line(card, line_id)
+        if remove and not (why or line.why).strip():
+            raise ValueError("a removal request needs a reason: --why \"...\"")
+        if suggest:
+            line.remove = False
+        if suggest is not None:
+            line.suggest = [" ".join(check_text(*split_kw(s))) for s in suggest]
+        if remove is not None:
+            line.remove = bool(remove)
+            if remove:
+                line.suggest = []
+        if why is not None:
+            line.why = " ".join(str(why).split())
+        if ask is not None:
+            line.ask, line.answer = " ".join(str(ask).split()), ""
+        if conflict is not None:
+            line.conflict = " ".join(str(conflict).split())
+        self.save(card)
+        return line
 
 
 def open_cards(app, graph, notes, kind):

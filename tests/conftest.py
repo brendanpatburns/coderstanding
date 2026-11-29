@@ -1,6 +1,7 @@
 import pytest
 
 from coderstanding.apps import DATA_HOME_ENV, REGISTRY_ENV, registry_path
+from coderstanding.userconfig import CONFIG_DIR_ENV
 
 # The user's real apps list, found before any test changes the environment.
 REAL_REGISTRY = registry_path()
@@ -24,6 +25,12 @@ def temp_registry(tmp_path, monkeypatch):
     one set the same variables again."""
     monkeypatch.setenv(REGISTRY_ENV, str(tmp_path / "default-registry" / "apps.json"))
     monkeypatch.setenv(DATA_HOME_ENV, str(tmp_path / "default-data"))
+
+
+@pytest.fixture(autouse=True)
+def temp_user_config(tmp_path, monkeypatch):
+    """The user's own settings.json (auto_sync, hosted origin) never reaches a test."""
+    monkeypatch.setenv(CONFIG_DIR_ENV, str(tmp_path / "default-config"))
 
 
 @pytest.fixture(autouse=True)

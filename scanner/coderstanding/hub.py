@@ -13,6 +13,7 @@ from pathlib import Path
 from . import userconfig
 from .apps import (AppError, RELEVEL_SCOPES, old_scanner, parse_setting, app_details, clean_name, default_data_dir, find_app, load_registry, registered_name,
                    register, remove_app, rename_app)
+from .datasync import DataSync
 from .filewalk import assign_files
 from .graph_json import graph_summary
 from .language import load_builtin_modules
@@ -92,6 +93,7 @@ class Hub:
         self.scans = {}  # name -> {"state": "running"|"done"|"error", "error": str}
         self.lock = threading.Lock()
         self.counts = {}  # graph.json path -> (mtime, graph_summary or None)
+        self.sync = DataSync()  # auto-sync of data folders after viewer writes (datasync.py)
 
     def known_apps(self):
         """{name: App}: the registry, plus the app given on the command line."""
@@ -167,8 +169,8 @@ class Hub:
         return {"renamed": [name, new], **self.listing(details=True)}
 
     def busy(self):
-        """True while any scan runs (the idle exit waits for it)."""
-        return any(scan.get("state") == "running" for scan in list(self.scans.values()))
+        """True while any scan runs or a data sync waits or runs (the idle exit waits for it)."""
+        return any(scan.get("state") == "running" for scan in list(self.scans.values())) or self.sync.pending()
 
     def start_scan(self, name, body=None):
         """Rescan in the background; the listing shows progress and any error. `body`: optional

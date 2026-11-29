@@ -2,7 +2,8 @@ from pathlib import Path
 
 from coderstanding.model import Edge, Graph, Location, Node
 from coderstanding.scan import scan_repo
-from coderstanding.stack import read_stack, split_image, unresolved_names
+from coderstanding.notes import Notes, node_key
+from coderstanding.stack import internal_deps, read_stack, split_image, unresolved_names
 from fake_lang import FAKE
 from helpers import edge, scan_fake
 from test_gdscript import FIXTURE, MODULES
@@ -147,3 +148,31 @@ def test_unresolved_names_add_up_a_name_seen_as_several_line_kinds():
         node.add_external(Edge("Svc", "okhttp3.Mystery", kind,
                                at=[Location("S.kt", n) for n in range(count)]))
     assert unresolved_names(node) == {"okhttp3.Mystery": 7}
+
+
+
+def two_part_graph():
+    graph = Graph()
+    for node_id, file in (("A1", "alpha/one.x"), ("A2", "alpha/two.x"), ("B1", "beta/one.x"),
+                          ("B2", "beta/two.x")):
+        graph.add_node(Node(node_id, node_id, "class", "x", file, level=1))
+    graph.add_edge(Edge("A1", "A2", "dependency"))  # inside one part: left out
+    graph.add_edge(Edge("A1", "B1", "dependency"))
+    return graph
+
+
+def test_internal_deps_group_imports_and_loaded_by_links_by_part():
+    graph = two_part_graph()
+    notes = Notes()
+    notes.set(node_key("B2"), "claude", {"loaded_by": ["A2"], "loaded_how": "by name"})
+    assert internal_deps(graph, notes) == [
+        {"from": "alpha", "to": "beta", "import": 1, "loaded": 1, "links": 2, "modules": ["B1", "B2"]}]
+
+
+def test_internal_deps_empty_for_one_part_or_root_files():
+    graph = Graph()
+    for node_id, file in (("A", "pkg/a.x"), ("B", "pkg/b.x"), ("C", "root.x")):
+        graph.add_node(Node(node_id, node_id, "class", "x", file, level=1))
+    graph.add_edge(Edge("A", "B", "dependency"))
+    graph.add_edge(Edge("C", "A", "dependency"))
+    assert internal_deps(graph, Notes()) == []

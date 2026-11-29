@@ -19,7 +19,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 
-from .comments import Comments
+from .comments import app_comments
 from .fingerprints import SourceLines, class_end, digest, function_spans
 from .items import (Item, ItemError, ItemStore, check_id, focus_ids, join_sections, parse_scalar,
                     stored_target, split_sections, unknown_targets)
@@ -322,8 +322,14 @@ class Tours:
     def __init__(self, data_dir, graph, notes, source):
         self.store = ItemStore(data_dir, KIND)
         self.graph, self.notes, self.source = graph, notes, source
-        self.comments = Comments(data_dir, locate=self.locate)  # DESIGN 7d: `tour:<id>[#<key>]`
-        self.comments.add_kind(COMMENT_KIND, KIND, self)
+        self.data_dir, self.app_comments = data_dir, None
+
+    @property
+    def comments(self):
+        """The app's comment store (DESIGN 7d; tours plug in as `tour:<id>[#<key>]`)."""
+        if self.app_comments is None:
+            self.app_comments = app_comments(self.data_dir, self.graph, self.notes, self)
+        return self.app_comments
 
     # comments: the hooks comments.py asks a kind for
     def locate(self, at):
@@ -357,6 +363,15 @@ class Tours:
     def comment_anchor(self, rest):
         _, step = self.step_of(rest)
         return step.code.at if step and step.code else None
+
+    def comment_place(self, rest):
+        tour, step = self.step_of(rest)
+        if tour is None:
+            return None
+        if step is None:
+            return {"title": tour.title, "part": rest.partition("#")[2], "words": ""}
+        return {"title": tour.title, "words": "",
+                "part": f'step {tour.steps.index(step) + 1} "{step.title}"'}
 
     # reading
     def ids(self):

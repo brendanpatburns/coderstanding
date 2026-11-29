@@ -9,7 +9,7 @@ are lines below the unit's first line, so the lines can be found again when the 
 import re
 
 from .apps import AppError
-from .cards import open_cards
+from .cards import KINDS, open_cards
 from .fingerprints import SourceLines
 from .readtargets import DOC_SECTION, PLACE, read_target_blocks
 from .textout import format_card, format_comments, format_read, format_tour
@@ -21,7 +21,7 @@ REF_START = re.compile(r"(?<![\w.])(`?)@([\w.\-]+)[ \t]+(\S.*)")
 HINT = re.compile(r"(.*?)\s*\(([^()]*)\)")
 HINT_UNIT = re.compile(r"([^\s()+]+)(?:\s+\+(\d+)\.\.\+(\d+))?")
 TOUR = re.compile(r"tour\s+(\S+)(?:\s+step\s+(\d+)(?:\s+lines\s+(\d+)(?:-(\d+))?)?)?")
-CARD = re.compile(r"(comment|spec|memo)\s+(\S+)")
+CARD = re.compile(r"(comment|spec|rule|term|memo)\s+(\S+)(?:\s+(l\d+))?")
 MISS_SEP = "; did you mean: "
 
 
@@ -64,7 +64,7 @@ def parse_rest(app, rest):
 
 def parse_target(target):
     """{kind, ...} of a target: `path:A-B` / `path:A` (lines), `doc.md#Heading`, `tour <id> [step N
-    [lines A-B]]`, `comment|spec|memo <id>`, else a class / `Class#function` / function name."""
+    [lines A-B]]`, `comment|spec|rule|term|memo <id>` (`spec|rule <id> l2` = one line), else a class / `Class#function` / function name."""
     tour, card = TOUR.fullmatch(target), CARD.fullmatch(target)
     section, place = DOC_SECTION.fullmatch(target), PLACE.fullmatch(target)
     if tour:
@@ -75,7 +75,7 @@ def parse_target(target):
             parsed["lines"] = [int(tour[3]), int(tour[4] or tour[3])]
         return parsed
     if card:
-        return {"kind": card[1], "id": card[2]}
+        return {"kind": card[1], "id": card[2], **({"line": card[3]} if card[3] else {})}
     if section:
         return {"kind": "heading", "path": section[1], "heading": section[2].strip()}
     if place:
@@ -127,7 +127,7 @@ def format_ref(parsed):
     elif kind == "target":
         target = parsed["target"]
     else:
-        target = f"{kind} {parsed['id']}"
+        target = f"{kind} {parsed['id']}" + (f" {parsed['line']}" if parsed.get("line") else "")
     return f"@{parsed['app']} {target}" + (f" ({parsed['hint']})" if parsed.get("hint") else "")
 
 
@@ -144,7 +144,7 @@ def resolve_ref(app, graph, notes, parsed):
         return resolve_tour(app, graph, notes, parsed)
     if kind == "comment":
         return resolve_comment(app, graph, notes, parsed["id"])
-    return resolve_card(app, graph, notes, kind, parsed["id"])
+    return resolve_card(app, graph, notes, kind, parsed["id"], parsed.get("line"))
 
 
 def with_misses(call):
@@ -277,21 +277,34 @@ def resolve_comment(app, graph, notes, comment_id):
         _, _, comment = tours.comments.find(comment_id)
     except KeyError:
         raise RefMiss(f"no comment {comment_id}") from None
-    _, tour_id, key = tours.comments.split(comment["target"])
-    tour, step = tours.step_of(tour_id + (f"#{key}" if key else ""))
+    kind, item, key = tours.comments.split(comment["target"])
+    answer = {"kind": "comment", "app": app.name, "comment": comment_id}
+    if kind in KINDS:  # a spec, rule or word (or a line): the Specs tab opens the thread
+        view = {"tab": "specs", "spcard": f"{KINDS[kind].folder}/{item}",
+                **({"spline": key} if key else {}), "comment": comment_id}
+        return {**answer, "card": item, "view": view}
+    if kind != "tour":
+        return {**answer, "view": {"tab": "specs", "comment": comment_id}}
+    tour, step = tours.step_of(item + (f"#{key}" if key else ""))
     number = tour.steps.index(step) + 1 if tour and step else None
-    answer = {"kind": "comment", "app": app.name, "comment": comment_id, "tour": tour_id}
+    answer["tour"] = item
     if number:
         answer["step"] = number
-    return {**answer, "view": tour_view(tour_id, number, comment=comment_id)}
+    return {**answer, "view": tour_view(item, number, comment=comment_id)}
 
 
-def resolve_card(app, graph, notes, kind, card_id):
+def resolve_card(app, graph, notes, kind, card_id, line=None):
     cards = open_cards(app, graph, notes, kind)
     if card_id not in cards.cards:
         raise RefMiss(f"no {kind} {card_id}", close_names([card_id], list(cards.cards)))
+    answer = {"kind": kind, "app": app.name, "card": card_id}
+    if line and line not in [l.id for l in cards.cards[card_id].lines]:
+        raise RefMiss(f"no line {line} in {kind} {card_id}", [f"{kind} {card_id} {l.id}" for l in cards.cards[card_id].lines][:5])
+    if kind in ("rule", "term") or line:  # the Specs tab shows these (spec_page.js `reveal`)
+        view = {"tab": "specs", "spcard": f"{KINDS[kind].folder}/{card_id}", **({"spline": line} if line else {})}
+        return {**answer, **({"line": line} if line else {}), "view": view}
     view = {"specs": "1", "spec": card_id} if kind == "spec" else {"notes": "1", "note": card_id}
-    return {"kind": kind, "app": app.name, "card": card_id, "view": view}
+    return {**answer, "view": view}
 
 
 def resolve_json(app, graph, notes, parsed):
@@ -346,9 +359,13 @@ def tour_text(app, graph, notes, parsed, found):
 
 
 def comment_text(app, graph, notes, found):
-    tours = open_tours(app, graph, notes)
-    data = tours.tour_json(tours.get(found["tour"]))
-    every = tours.comments.list_json(f"tour:{found['tour']}")
-    thread = next(c["thread"] for c in every if c["id"] == found["comment"])
-    comments = [c for c in every if c["thread"] == thread]
-    return format_comments(app.name, data, comments, show_resolved=True)
+    """The comment's whole thread, as `comments <app>` prints it."""
+    store = open_tours(app, graph, notes).comments
+    _, _, comment = store.find(found["comment"])
+    every = store.select(comment["target"], state="all", ai=True)
+    thread = next(c["thread"] for c in every["comments"] if c["id"] == found["comment"])
+    picked = [c for c in every["comments"] if c["thread"] == thread]
+    resolved = bool(picked[0]["resolved"])
+    counts = {"open": int(not resolved), "resolved": int(resolved), "by_area": {},
+              "for_ai": int(picked[0]["waits"] == "ai"), "for_person": int(picked[0]["waits"] == "person")}
+    return format_comments(app.name, {"comments": picked, "counts": counts}, f"thread {thread}")

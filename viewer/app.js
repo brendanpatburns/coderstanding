@@ -647,18 +647,19 @@ function showOverlay(html, isError = false) {
   overlay.hidden = false;
 }
 
-let loadToken = 0;
+const viewGuard = NewestLoader.create();
 /** `inPlace`: redraw without moving the camera or any box, even ones dragged or previewed in View mode. */
 async function loadView({ inPlace = false } = {}) {
-  const mine = ++loadToken;
+  const isNewest = viewGuard.begin();
   let view;
   try {
     [view] = await Promise.all([api(`/api/view?${viewParams()}`), refreshFilter()]);  // tags set elsewhere show up
   } catch (error) {
+    if (!isNewest()) return;
     showOverlay(esc(`Could not load the view: ${error.message}`), true);
     return;
   }
-  if (mine !== loadToken) return;  // a newer request is on its way
+  if (!isNewest()) return;  // a newer request is on its way
   state.current = view;
   keepExpanded(view);
   updateCounts(view);
@@ -1093,15 +1094,18 @@ function loadedByHtml(node) {
 }
 
 let loadedPickTimer = 0;
+const loadedPickGuard = NewestLoader.create();
 function findLoaders(query) {
   clearTimeout(loadedPickTimer);
   loadedPickTimer = setTimeout(async () => {
     const box = $("loadedPicks");
     if (!box) return;
+    const isNewest = loadedPickGuard.begin();
     let found = [];
     try {
       found = query.trim() ? (await api(`/api/find?q=${encodeURIComponent(query)}`)).classes.slice(0, 8) : [];
     } catch { /* no results */ }
+    if (!isNewest()) return;
     box.innerHTML = found.map((c) => `<li><button type="button" data-act="loaded-add" data-id="${esc(c.id)}" title="${esc(c.file)}">${esc(c.name)} <span class="muted small">${esc(c.file)}</span></button></li>`).join("");
     box.hidden = !found.length;
   }, 180);
@@ -1506,6 +1510,21 @@ function depRow(dep) {
     <td class="num">${esc(dep.version || "")}</td><td>${usedBy(dep.used_by)}</td><td class="num">${dep.refs || ""}</td></tr>`;
 }
 
+function internalRow(row) {
+  const ways = [[row.import, "linked"], [row.loaded, "loaded by name"]].filter(([n]) => n).map(([n, label]) => `${n} ${label}`);
+  return `<tr><td><b>${esc(row.from)}</b></td><td><b>${esc(row.to)}</b></td><td>${esc(ways.join(", "))}</td>
+    <td class="num">${row.links}</td><td>${row.modules.map((name) => `<code>${esc(name)}</code>`).join(", ")}</td></tr>`;
+}
+
+function internalSection(rows = []) {
+  const body = rows.length
+    ? `<div class="table-wrap"><table>
+      <thead><tr><th>Part</th><th>Uses part</th><th>How</th><th>Links</th><th>Main modules</th></tr></thead>
+      <tbody>${rows.map(internalRow).join("")}</tbody></table></div>`
+    : `<p class="muted">No part of the repo uses another top-level part.</p>`;
+  return `<h2>Inside the repo <span class="count">${rows.length} pairs</span></h2>${body}`;
+}
+
 function renderStack(stack) {
   const unresolved = stack.unresolved || { refs: 0, top: [] };
   const chips = (bucket) => bucket.top.map(([name, n]) => `<span><code>${esc(name)}</code> ${n}</span>`).join("");
@@ -1517,6 +1536,7 @@ function renderStack(stack) {
       <thead><tr><th>Kind</th><th>Dependency</th><th>Version</th><th>Used by</th><th>Refs</th></tr></thead>
       <tbody>${(stack.deps || []).map(depRow).join("") || `<tr><td colspan="5" class="muted">No dependencies found</td></tr>`}</tbody>
     </table></div>
+    ${internalSection(stack.internal)}
     <h2>Not mapped to a dependency <span class="count">${unresolved.refs} refs</span></h2>
     <div class="chips">${chips(unresolved)}</div>
     <h2>Outside the repo <span class="count">${outside.refs} refs</span></h2>
@@ -1524,7 +1544,7 @@ function renderStack(stack) {
     <div class="chips">${chips(outside)}</div>`;
 }
 
-const TABS = { graph: "tabGraph", stack: "tabStack", tours: "tabTours" };
+const TABS = { graph: "tabGraph", stack: "tabStack", tours: "tabTours", specs: "tabSpecs" };
 let shownTab = "graph";
 
 async function showTab(which) {
@@ -1537,6 +1557,7 @@ async function showTab(which) {
   }
   if (which === "graph") { cy.resize(); return; }
   if (which === "tours") { await TourView.enter(); return; }
+  if (which === "specs") { await SpecPage.enter(); return; }
   if (!state.stackShown) {
     state.stackShown = true;
     try { renderStack(await api("/api/stack")); }
@@ -2023,6 +2044,7 @@ function bindControls() {
   $("tabGraphBtn").addEventListener("click", () => showTab("graph"));
   $("tabStackBtn").addEventListener("click", () => showTab("stack"));
   $("tabToursBtn").addEventListener("click", () => showTab("tours"));
+  $("tabSpecsBtn").addEventListener("click", () => showTab("specs"));
   $("details").addEventListener("click", onDetailsClick);
   $("details").addEventListener("keydown", onNoteKey);
   $("details").addEventListener("input", onNoteInput);
@@ -2339,6 +2361,10 @@ async function init() {
     await SpecView.start(params);
     if (params.get("tab") === "stack") showTab("stack");
     if (params.get("tab") === "tours") await showTab("tours");
+    if (params.get("tab") === "specs") {
+      await showTab("specs");
+      if (params.get("spcard")) await SpecPage.reveal(params.get("spcard"), params.get("spline") || "", params.get("comment") || "");
+    }
     else selectFromUrl(params);
     showRefAnswer(foundRef, params);
   } catch (error) {

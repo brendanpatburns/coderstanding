@@ -24,6 +24,7 @@ function formatRef(app, target, hint = "") {
 
 /** The target part of a ref, one builder per kind. */
 const span = (from, to) => (to == null || to === from ? `${from}` : `${from}-${to}`);  // "5" or "5-9"
+const SPEC_KIND = { specs: "spec", rules: "rule", glossary: "term" };
 const target = {
   lines: (path, from, to) => `${path}:${span(from, to)}`,
   member: (cls, fn) => (fn ? `${cls}#${fn}` : cls),
@@ -32,7 +33,9 @@ const target = {
     return from == null ? base : `${base} lines ${span(from, to)}`;
   },
   comment: (id) => `comment ${id}`,
-  card: (kind, id) => `${kind} ${id}`,  // kind: "spec" | "memo"
+  card: (kind, id, line = null) => `${kind} ${id}${line ? ` ${line}` : ""}`,  // kind: "spec" | "rule" | "term" | "memo"; line: "l2"
+  /** A Specs-tab item by its folder (`specs` | `rules` | `glossary`), with a line id: `spec <id> l2`, `rule <id>`, `term <id>`. */
+  specItem: (folder, id, line = null) => target.card(SPEC_KIND[folder], id, folder === "glossary" ? null : line),
 };
 
 /** Sorted [first, last] of two line numbers (a selection can run backwards). */

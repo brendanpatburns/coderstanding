@@ -24,6 +24,30 @@ def git_output(root, *args):
         return None
 
 
+def git_commit(root, ref):
+    """The commit `ref` names ("" when unknown). Read-only."""
+    out = git_output(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    return out.decode().strip() if out else ""
+
+
+def git_start_commit(root, ref, base="main"):
+    """Where `ref` split from `base` ("" when either is unknown): a branch with no commits of its
+    own has its tip here."""
+    out = git_output(root, "merge-base", ref, base)
+    return out.decode().strip() if out else ""
+
+
+def git_in_history(root, ref, base="main", start=""):
+    """True when `ref`'s tip commit is in `base`'s history and the branch has commits of its own:
+    its tip differs from `start` (its recorded start commit, so a fast-forward merge counts and a
+    new branch with no commits does not). Without a `start` the tip must also differ from base's
+    own tip. Read-only: no checkout, no writes; False when a ref is unknown."""
+    tip, base_tip = git_commit(root, ref), git_commit(root, base)
+    if not tip or not base_tip or tip == (start or base_tip):
+        return False
+    return git_output(root, "merge-base", "--is-ancestor", ref, base) is not None
+
+
 def git_files(root):
     """Repo-relative files git does not ignore, or None when root is not in a git repo."""
     out = git_output(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")

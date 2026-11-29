@@ -38,11 +38,11 @@ function shownLevel() {
   return v().level;  // spec levels are not graph levels
 }
 
-let loadCount = 0;  // only the newest load may render: an older, slower answer must not overwrite it
+const loadGuard = NewestLoader.create();  // only the newest load may render
 
 async function load() {
   const t = v();
-  const thisLoad = ++loadCount;
+  const isNewest = loadGuard.begin();
   const params = new URLSearchParams();
   if (shownLevel() != null) params.set("level", shownLevel());
   for (const name of ["zoom", "query", "stage", "priority", "importance", "sort"]) {
@@ -50,9 +50,9 @@ async function load() {
   }
   try {
     [t.data] = await Promise.all([api(`/api/${sv.folder}?${params}`), ProgressView.loadCards(sv.folder)]);
-    if (thisLoad !== loadCount) return;
+    if (!isNewest()) return;
   } catch (error) {
-    if (thisLoad !== loadCount) return;
+    if (!isNewest()) return;
     if (t.zoom && /no (spec|memo)/.test(error.message)) { t.zoom = null; return load(); }
     message(`Could not load: ${error.message}`, true);
     return;
@@ -369,12 +369,17 @@ async function remove(item) {
 }
 
 let pickTimer = 0;
+const pickGuard = NewestLoader.create();
 function findClasses(query) {
   clearTimeout(pickTimer);
   pickTimer = setTimeout(async () => {
+    const isNewest = pickGuard.begin();
+    let picks;
     try {
-      v().picks = query.trim() ? (await api(`/api/find?q=${enc(query)}`)).classes.slice(0, 8) : [];
-    } catch { v().picks = []; }
+      picks = query.trim() ? (await api(`/api/find?q=${enc(query)}`)).classes.slice(0, 8) : [];
+    } catch { picks = []; }
+    if (!isNewest()) return;
+    v().picks = picks;
     render();
     const box = $("specPicker");
     if (box) { box.value = query; box.focus(); }

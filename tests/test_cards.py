@@ -195,17 +195,17 @@ def test_cli_specs_tree_filters_show_and_writes(app, capsys):
                                     "path: The game › Hits, damage and flashes", "children: heal",
                                     "links: Player#hit, Gone, World>Player"]
     out = run_cli(capsys, "spec", repo, "--add", "Save games", "--parent", "game", "--links",
-                  "World,World>Player", "--stage", "todo", "--importance", "high", "--text", "Save to disk.")
-    assert out.startswith("saved save-games by claude (AI draft)")
+                  "World,World>Player", "--stage", "todo", "--importance", "high", "--text", "Save to disk.", "--by", "sam")
+    assert out.startswith("saved save-games by sam")  # an AI's new spec is a branch edit (test_spec_page)
     meta, body = parse_front_matter(text_of(app, "save-games"))
     assert (meta["links"], meta["stage"], meta["importance"], body) == (
         ["World", "World>Player"], "todo", "high", "Save to disk.")
     out = run_cli(capsys, "spec", repo, "tools", "--set", "status=doing", "classes+=World")  # old names
     assert "kept your stage" in out
     assert parse_front_matter(text_of(app, "tools"))[0]["links"] == ["World"]
-    run_cli(capsys, "spec", repo, "save-games", "--accept")
-    assert "ai:" not in text_of(app, "save-games")
-    assert run_cli(capsys, "spec", repo, "game", "--delete") == "deleted game; moved up: hits, save-games\n"
+    run_cli(capsys, "spec", repo, "tools", "--accept")
+    assert "ai:" not in text_of(app, "tools")
+    assert run_cli(capsys, "spec", repo, "game", "--delete", "--by", "sam") == "deleted game; moved up: hits, save-games\n"
     assert "spec problem: hits: unknown link: Gone" in run_cli(capsys, "warnings", repo)
     with pytest.raises(SystemExit, match="level must be"):
         main(["spec", repo, "hits", "--set", "level=0"])

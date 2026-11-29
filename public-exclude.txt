@@ -7,3 +7,7 @@ scripts/deploy-*.sh
 scripts/sync-*.sh
 issues/
 docs/trials/
+# Design mock-ups that show real project names
+docs/mockups/quality*
+docs/mockups/spec-changes*
+docs/mockups/specs-readable*

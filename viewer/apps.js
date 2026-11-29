@@ -163,11 +163,22 @@ CoderApps.recover = () => {
   return recovering;
 };
 
+/** The data sync's last problem for this project (the heartbeat carries it; nothing extra polls):
+ * a quiet note for offline/auth, a visible warning for a conflict; hidden once a sync works. */
+function showSync(status) {
+  const label = document.getElementById("syncMsg");
+  if (!label) return;
+  label.hidden = !status;
+  label.textContent = status ? status.text : "";
+  label.classList.toggle("error", status?.level === "warning");
+}
+
 let heartbeatTimer = null;
 /** Tell the helper a page is open (it exits 10 s after the last page call). */
 function startHeartbeat() {
   const beat = () => fetch(`${helperUrl()}/api/alive`, { cache: "no-store" })
-    .then((response) => { if (!response.ok) throw new Error(response.statusText); })
+    .then((response) => { if (!response.ok) throw new Error(response.statusText); return response.json(); })
+    .then((alive) => showSync(alive.sync?.[CoderApps.current]))
     .catch(() => CoderApps.recover());
   heartbeatTimer = setInterval(beat, HEARTBEAT_MS);
   document.addEventListener("visibilitychange", () => {

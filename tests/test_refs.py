@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 import pytest
 
+from coderstanding.cards import open_cards
 from coderstanding.apps import App, REGISTRY_ENV, rescan
 from coderstanding.cli import main
 from coderstanding.refs import find_refs, format_ref, parse_ref, resolve_json
@@ -47,6 +48,8 @@ def test_bare_target_takes_the_default_app():
 @pytest.fixture
 def desk(tmp_path):
     write_files(tmp_path / "repo", {
+        ".coderstanding/rules/danger.md": "---\nid: danger\ntitle: Danger\nby: sam\n---\n\n- ALWAYS deleting asks first\n",
+        ".coderstanding/glossary/health.md": "---\nid: health\ntitle: health\nby: sam\n---\nHits left.\n",
         "m.py": CODE, "README.md": README, ".coderstanding/tours/walk.md": TOUR,
         **{f".coderstanding/specs/{k}": v for k, v in SPECS.items()},
         **{f".coderstanding/memos/{k}": v for k, v in MEMOS.items()}})
@@ -111,6 +114,23 @@ def test_tour_step_lines_comment_spec_memo(desk):
     assert (got["kind"], got["tour"], got["step"], got["view"]["comment"]) == ("comment", "walk", 1, comment)
     assert ref(base, "@app spec hits")["view"] == {"specs": "1", "spec": "hits"}
     assert ref(base, "@app memo why")["view"] == {"notes": "1", "note": "why"}
+
+
+def test_spec_line_rule_and_term_addresses(desk):
+    base, app = desk
+    first = [l.id for l in open_cards(app, rescan(app), app.load_notes(), "rule").cards["danger"].lines]
+    assert first, "the fixture rule has a line"
+    got = ref(base, f"@app rule danger {first[0]}")
+    assert (got["kind"], got["card"], got["line"]) == ("rule", "danger", first[0])
+    assert got["view"] == {"tab": "specs", "spcard": "rules/danger", "spline": first[0]}
+    assert parse_ref("@app spec hits l2") == {"app": "app", "kind": "spec", "id": "hits", "line": "l2"}
+    assert parse_ref("@app rule danger") == {"app": "app", "kind": "rule", "id": "danger"}
+    assert parse_ref("@app term health l1")["line"] == "l1"
+    miss = ref(base, "@app rule danger l99")
+    assert miss["status"] == 404 and "l99" in miss["error"]
+    assert ref(base, "@app rule danger")["view"] == {"tab": "specs", "spcard": "rules/danger"}
+    assert ref(base, "@app term health")["view"] == {"tab": "specs", "spcard": "glossary/health"}
+    assert ref(base, "@app rule nope")["status"] == 404
 
 
 def test_misses_are_404_with_did_you_mean_and_app_case_is_ignored(desk):

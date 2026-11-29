@@ -108,7 +108,9 @@ def test_bad_query_is_400(server):
 
 def test_stack(server):
     base, app = server
-    assert get(base, "/api/stack") == app.graph.stack
+    stack = get(base, "/api/stack")
+    assert stack.pop("internal") == []
+    assert stack == app.graph.stack
 
 
 def test_layout_round_trip(server, tmp_path):

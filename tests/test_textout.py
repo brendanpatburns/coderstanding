@@ -197,3 +197,13 @@ def test_outside_lines_summary_and_all():
     assert outside_lines(stack) == ["outside (not in the repo on purpose): 10 refs (bpy 4, a.glb 3, b.glb 2, +1 more (--all))"]
     assert "mathutils 1)" in outside_lines(stack, True)[0]
     assert outside_lines({}) == [] and outside_lines({"outside": {"refs": 0, "top": []}}) == []
+
+
+def test_internal_lines_one_line_per_pair():
+    from coderstanding.textout import internal_lines
+    rows = [{"from": "alpha", "to": "beta", "import": 3, "loaded": 2, "links": 5, "modules": ["B1", "B2"]},
+            {"from": "beta", "to": "gamma", "import": 0, "loaded": 1, "links": 1, "modules": ["G"]}]
+    assert internal_lines(rows) == [
+        "inside the repo: alpha uses beta (3 linked, 2 loaded by name; main: B1, B2)",
+        "inside the repo: beta uses gamma (1 loaded by name; main: G)"]
+    assert internal_lines([]) == []

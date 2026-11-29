@@ -32,7 +32,6 @@ const tv = {
   noteCues: [],      // the spoken word each line note of the shown step pops up at
   noteTexts: [],     // and their texts
   gliding: false,    // the camera and boxes are moving to a step's frame
-  stepToken: 0,
 };
 
 const MORE_VOICES = "__more_voices__";
@@ -214,8 +213,9 @@ function onSeek() {
  *  view ids) with their functions' classes open, laid out compactly around the targets
  *  (layOutStep); the camera and the boxes glide there from the last step. The first focused
  *  function is selected; every focused function's lines are lit (fanout.js `hotFns`). */
+const stepGuard = NewestLoader.create();  // a newer step (or leaving the tour) stops this one's load and glide
 async function showStepGraph(target) {
-  const mine = ++tv.stepToken;
+  const isNewest = stepGuard.begin();
   const before = cameraNow();
   state.focus = target.focus?.length ? target.focus : null;
   state.tourStep = true;  // open boxes list the step's functions (fanout.js memberGroups)
@@ -225,8 +225,8 @@ async function showStepGraph(target) {
   const [tourView, stepView] = viewLayers();
   await useTourOptions(tourView, stepView);  // the tour's and step's view options (URL options still win)
   await loadView();
-  if (mine !== tv.stepToken) return;
-  if (state.current?.focus) layOutStep(before, mine);
+  if (!isNewest()) return;
+  if (state.current?.focus) layOutStep(before, isNewest);
   else fitFocus();
   const fn = (state.current?.focus?.functions || []).map((id) => fnById(id)).find(Boolean);
   if (fn) selectFn(fn);
@@ -242,7 +242,7 @@ function cameraNow() {
 
 /** A step's own compact layout (CoderLayout.focusLayout) and camera (focusFrame); nothing is
  *  saved, and leaving the tab puts every class back on its own spot. */
-function layOutStep(before, token) {
+function layOutStep(before, isNewest) {
   cy.resize();  // Cytoscape keeps the size it last measured; the tab's panes may have changed it since
   const focus = new Set(state.current.focus.nodes);
   const nodes = cy.nodes().map((n) => ({ id: n.id(), w: n.data("w"), h: n.data("h"), faded: Boolean(n.data("raw").faded) }));
@@ -251,14 +251,14 @@ function layOutStep(before, token) {
   const rects = nodes.map((n) => ({ ...spots.get(n.id), w: n.w, h: n.h, focus: focus.has(n.id), core: focus.has(n.id) || !n.faded }));
   const camera = CoderLayout.focusFrame(rects.filter((r) => r.x !== undefined), { width: cy.width(), height: cy.height() },
     { pad: FRAME.pad, min: FRAME.min, max: FRAME.max, readAll: READABLE_ZOOM });
-  glide(before, spots, camera, token);
+  glide(before, spots, camera, isNewest);
 }
 
 /** Move the boxes from where the last step had them (new ones fade in) and the camera to its
  *  new frame, in one eased tween (a jump with reduced motion or nothing shown before); the line
  *  bends are worked out when it lands. A newer step stops it. `reducedMotion`, `ease` and `lerp`
  *  are domain_view.js's (the domain frames' tween). */
-function glide(before, spots, camera, token) {
+function glide(before, spots, camera, isNewest) {
   const ms = before && !reducedMotion() ? FRAME.ms : 0;
   const moves = cy.nodes().map((n) => ({ n, to: spots.get(n.id()) || n.position(), from: before?.spots.get(n.id()) }));
   const startCam = before || camera;
@@ -273,7 +273,7 @@ function glide(before, spots, camera, token) {
   const start = performance.now();
   const land = () => { tv.gliding = false; routeEdges(); };
   const frame = (now) => {
-    if (token !== tv.stepToken) { place(1); return; }
+    if (!isNewest()) { place(1); return; }
     const p = Math.min(1, (now - start) / ms);
     place(ease(p));
     if (p < 1) requestAnimationFrame(frame);
@@ -316,12 +316,16 @@ function setUrlStep() {
   history.replaceState(null, "", `${location.pathname}?${params}${location.hash}`);
 }
 
+const openGuard = NewestLoader.create();
 async function openTour(id, stepNo = 0, { edit = false } = {}) {
   pause();
+  const isNewest = openGuard.begin();
   try {
-    tv.tour = await api(tourPath(id));
+    const tour = await api(tourPath(id));
+    if (!isNewest()) return;
+    tv.tour = tour;
   } catch (error) {
-    flash(`Could not load the tour: ${error.message}`);
+    if (isNewest()) flash(`Could not load the tour: ${error.message}`);
     return;
   }
   tv.editing = false;
@@ -329,11 +333,16 @@ async function openTour(id, stepNo = 0, { edit = false } = {}) {
   await goTo(stepNo, false);
 }
 
+const listGuard = NewestLoader.create();
 async function loadList() {
   const query = $("tourSearch").value.trim();
+  const isNewest = listGuard.begin();
   try {
-    tv.list = (await api(`/api/tours${query ? `?q=${enc(query)}` : ""}`)).tours;
+    const list = (await api(`/api/tours${query ? `?q=${enc(query)}` : ""}`)).tours;
+    if (!isNewest()) return;
+    tv.list = list;
   } catch (error) {
+    if (!isNewest()) return;
     tv.list = [];
     $("tourList").innerHTML = `<li class="muted">Could not load tours: ${esc(error.message)}</li>`;
     return;
@@ -1101,7 +1110,7 @@ function viewLayers() {
 async function leave() {
   pause();
   StartHere.show(null);
-  tv.stepToken++;
+  stepGuard.begin();  // stops a step still loading or gliding
   moveCanvas(document.querySelector("#tabGraph .stage"), $("detailsResizer"));
   state.focus = SpecView.graphFocus();  // back to the selected spec's highlight, if any
   state.tourStep = false;  // open boxes list everything again; the next draw puts classes on their own spots

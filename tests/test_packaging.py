@@ -294,6 +294,7 @@ def test_skill_install_replaces_a_link_without_writing_through_it(tmp_path):
 def test_linux_folders(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("CODERSTANDING_DATA_HOME", raising=False)
+    monkeypatch.delenv(userconfig.CONFIG_DIR_ENV, raising=False)
     assert userconfig.config_dir() == tmp_path / ".config" / "coderstanding"
     assert default_data_dir("a") == tmp_path / ".local" / "share" / "coderstanding" / "a"
 
@@ -301,6 +302,7 @@ def test_linux_folders(tmp_path, monkeypatch):
 def test_windows_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(userconfig, "windows", lambda: True)
     monkeypatch.delenv("CODERSTANDING_DATA_HOME", raising=False)
+    monkeypatch.delenv(userconfig.CONFIG_DIR_ENV, raising=False)
     monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
     assert userconfig.config_dir() == tmp_path / "Roaming" / "coderstanding"

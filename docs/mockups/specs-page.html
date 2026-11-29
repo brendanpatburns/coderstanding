@@ -1,0 +1,660 @@
+<title>Spec Tree</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: blueprint-style working tool. Summary strip on top, spec tree on the left, review queue / line detail on the right. */
+:root{
+  --paper:#F4F6FA; --surface:#FFFFFF; --sunk:#EBEFF5; --ink:#17202D; --muted:#5A6577; --faint:#8A94A5; --rule:#D9DFE8;
+  --accent:#2A57C0; --accent-soft:#E5ECFB; --accent-ink:#FFFFFF;
+  --ai:#7B4FB3; --ai-soft:#F1EAF9;
+  --ok:#1D8549; --ok-soft:#E2F3E9;
+  --warn:#A86300; --warn-soft:#FBEFD9;
+  --crit:#C22E3A; --crit-soft:#FAE3E5;
+  --f-body:"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono:"IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --paper:#10151D; --surface:#171E29; --sunk:#1E2734; --ink:#E6EBF2; --muted:#A1ABBB; --faint:#748093; --rule:#2B3545;
+    --accent:#7DA2F5; --accent-soft:#1E2B47; --accent-ink:#0D1320;
+    --ai:#C2A0EE; --ai-soft:#2A2140;
+    --ok:#5CC98A; --ok-soft:#16301F;
+    --warn:#E6A94A; --warn-soft:#33260F;
+    --crit:#F07A82; --crit-soft:#3A1A1E;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --paper:#10151D; --surface:#171E29; --sunk:#1E2734; --ink:#E6EBF2; --muted:#A1ABBB; --faint:#748093; --rule:#2B3545;
+  --accent:#7DA2F5; --accent-soft:#1E2B47; --accent-ink:#0D1320;
+  --ai:#C2A0EE; --ai-soft:#2A2140;
+  --ok:#5CC98A; --ok-soft:#16301F;
+  --warn:#E6A94A; --warn-soft:#33260F;
+  --crit:#F07A82; --crit-soft:#3A1A1E;
+}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font-family:var(--f-body);font-size:14px;line-height:1.45;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px));padding-block:0 48px}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:1280px;margin:0 auto}
+
+/* header */
+header.top{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding-block:18px 14px;border-bottom:1px solid var(--rule)}
+.brand{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.brand h1{margin:0;font-size:20px;font-weight:700;letter-spacing:-.01em}
+.brand .proj{font-family:var(--f-mono);font-size:12px;color:var(--muted)}
+.brand .ex{font-family:var(--f-mono);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--warn);background:var(--warn-soft);padding:2px 6px;border-radius:3px}
+.top .grow{flex:1}
+.search{display:flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--rule);border-radius:6px;padding:6px 10px;min-width:0;flex:0 1 260px}
+.search input{border:0;background:transparent;color:var(--ink);font:inherit;width:100%;outline:none}
+.search svg{flex:none;color:var(--faint)}
+details.settings{position:relative}
+details.settings summary{list-style:none;border:1px solid var(--rule);background:var(--surface);border-radius:6px;padding:6px 12px;cursor:pointer;user-select:none}
+details.settings summary::-webkit-details-marker{display:none}
+.settings .panel{position:absolute;right:0;top:calc(100% + 6px);z-index:20;width:300px;max-width:calc(100vw - 32px);background:var(--surface);border:1px solid var(--rule);border-radius:8px;padding:14px;box-shadow:0 10px 30px rgba(10,20,40,.15);display:grid;gap:10px}
+.settings .panel h3{margin:0;font-size:13px}
+.settings .panel p{margin:0;color:var(--muted);font-size:12px}
+.setrow{display:grid;grid-template-columns:1fr 64px;align-items:center;gap:8px;font-size:13px}
+.setrow input{width:64px;padding:4px 6px;border:1px solid var(--rule);border-radius:4px;background:var(--paper);color:var(--ink);font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+.setrow .lv{font-family:var(--f-mono);font-size:10px;letter-spacing:.06em;text-transform:uppercase;margin-left:6px}
+.lv.w{color:var(--warn)} .lv.c{color:var(--crit)}
+
+/* summary strip */
+.summary{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;padding-block:14px}
+.stat{display:flex;flex-direction:column;gap:2px;min-width:118px;padding:8px 12px;border:1px solid var(--rule);border-radius:8px;background:var(--surface);text-align:left}
+.stat .n{font-family:var(--f-mono);font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1}
+.stat .l{font-size:12px;color:var(--muted)}
+.stat.need .n{color:var(--accent)} .stat.crit .n{color:var(--crit)} .stat.warn .n{color:var(--warn)} .stat.cov .n{color:var(--ok)}
+.stat.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.stat.cov{cursor:default}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-left:auto}
+.chip{border:1px solid var(--rule);background:var(--surface);border-radius:999px;padding:4px 10px;font-size:12px;color:var(--muted)}
+.chip.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+details.key{margin-bottom:12px}
+details.key summary{cursor:pointer;color:var(--muted);font-size:12.5px;width:max-content}
+.keygrid{display:flex;flex-wrap:wrap;gap:14px 28px;padding:12px 0 2px;font-size:12.5px;color:var(--muted)}
+.keygrid > div{display:flex;flex-direction:column;gap:6px}
+.keygrid b{color:var(--ink);font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-family:var(--f-mono);font-weight:500}
+.keygrid span.row{display:flex;gap:6px;align-items:center}
+
+/* main grid */
+.main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;align-items:start}
+@media (max-width: 960px){.main{grid-template-columns:minmax(0,1fr)}}
+.side{position:sticky;top:calc(env(safe-area-inset-top, 0px) + 12px);max-height:calc(100vh - 24px);overflow:auto;background:var(--surface);border:1px solid var(--rule);border-radius:10px}
+@media (max-width: 960px){.side{position:static;max-height:none}}
+
+/* sections */
+.section{margin-bottom:22px}
+.sechead{display:flex;align-items:baseline;gap:10px;margin:0 0 8px;flex-wrap:wrap}
+.sechead h2{margin:0;font-size:12px;font-family:var(--f-mono);font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.sechead p{margin:0;font-size:12.5px;color:var(--faint)}
+.treebox{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:6px 0}
+
+/* nodes */
+.node{position:relative}
+.nhead{display:flex;align-items:flex-start;gap:8px;padding:10px 14px 6px;cursor:pointer}
+.nhead:hover .ntitle{text-decoration:underline;text-decoration-color:var(--rule);text-underline-offset:3px}
+.caret{flex:none;width:18px;height:18px;margin-top:1px;display:grid;place-items:center;border-radius:4px;color:var(--muted);background:none;border:0;padding:0}
+.caret svg{transition:transform .15s}
+.node.closed > .nhead .caret svg{transform:rotate(-90deg)}
+.nmain{flex:1;min-width:0}
+.ntitlerow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ntitle{font-weight:600;font-size:15px}
+.node[data-depth="0"] > .nhead .ntitle{font-size:17px}
+.nwhy{color:var(--muted);font-size:13px;margin-top:1px}
+.roll{display:flex;gap:4px;flex-wrap:wrap;margin-left:auto;align-items:center}
+.pill{font-family:var(--f-mono);font-size:11px;padding:1px 7px;border-radius:999px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pill.need{background:var(--accent-soft);color:var(--accent)}
+.pill.crit{background:var(--crit-soft);color:var(--crit)}
+.pill.warn{background:var(--warn-soft);color:var(--warn)}
+.pill.ok{background:var(--ok-soft);color:var(--ok)}
+.btn{border:1px solid var(--rule);background:var(--surface);border-radius:5px;padding:3px 10px;font-size:12.5px;white-space:nowrap}
+.btn:hover{border-color:var(--muted)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:500}
+.btn.pri:hover{filter:brightness(1.08)}
+.btn.ghost{border-color:transparent;background:none;color:var(--muted)}
+.btn.ghost:hover{color:var(--ink);border-color:var(--rule)}
+.btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
+.nbody{margin-left:23px;border-left:1px solid var(--rule);padding-left:0;margin-bottom:4px}
+.node.closed > .nbody{display:none}
+.node .node .nhead{padding-left:14px}
+.nissues{display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 6px 40px}
+
+/* lines */
+.line{display:grid;grid-template-columns:62px minmax(0,1fr) auto;gap:4px 10px;align-items:start;padding:7px 14px 7px 12px;border-left:3px solid transparent;margin-left:-2px;cursor:pointer;position:relative}
+.line::before{content:"";position:absolute;left:-1px;top:17px;width:9px;border-top:1px solid var(--rule)}
+.line:hover{background:var(--sunk)}
+.line.sel{background:var(--accent-soft)}
+.line.s3{border-left-color:var(--crit)} .line.s2{border-left-color:var(--accent)} .line.s1{border-left-color:var(--warn)}
+.kw{font-family:var(--f-mono);font-size:10.5px;font-weight:600;letter-spacing:.06em;padding:2px 0;width:58px;text-align:center;border-radius:3px;background:var(--sunk);color:var(--muted);margin-top:1px}
+.kw.k-IF{color:var(--warn)}
+.ltext{min-width:0;font-size:14px}
+.ltext .trig{color:var(--ink)}
+.ltext .arrow{color:var(--faint);margin:0 4px;font-family:var(--f-mono)}
+.ltext .res{font-weight:500}
+.ltext .rname{font-weight:600;margin-right:6px}
+.ltext .rname::after{content:" ·";color:var(--faint);font-weight:400}
+.term{text-decoration:underline dotted var(--muted);text-underline-offset:3px;cursor:help}
+.ruleref{font-family:var(--f-mono);font-size:11.5px;background:var(--sunk);border:1px solid var(--rule);border-radius:3px;padding:0 5px;white-space:nowrap}
+.empty-text{color:var(--faint);font-style:italic}
+.flags{display:grid;grid-template-columns:34px 84px 104px;gap:6px;align-items:center}
+.f{font-family:var(--f-mono);font-size:10.5px;letter-spacing:.03em;padding:2px 6px;border-radius:3px;text-align:center;white-space:nowrap;border:1px solid transparent}
+.f.you{background:var(--ink);color:var(--paper)}
+.f.ai{background:var(--ai-soft);color:var(--ai);border-color:color-mix(in srgb, var(--ai) 35%, transparent)}
+.f.approved{color:var(--ok)}
+.f.pending{background:var(--accent);color:var(--accent-ink)}
+.f.draft{border:1px dashed var(--muted);color:var(--muted)}
+.f.r-none{color:var(--faint)}
+.f.r-built{color:var(--muted);background:var(--sunk)}
+.f.r-pass{background:var(--ok-soft);color:var(--ok)}
+.f.r-fail{background:var(--crit-soft);color:var(--crit)}
+.badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}
+.badge{font-family:var(--f-mono);font-size:10.5px;padding:1px 6px;border-radius:3px;letter-spacing:.02em}
+.badge.crit{background:var(--crit-soft);color:var(--crit)}
+.badge.warn{background:var(--warn-soft);color:var(--warn)}
+.badge.need{background:var(--accent-soft);color:var(--accent)}
+.badge.conf{background:var(--ai-soft);color:var(--ai)}
+.inlineacts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.prop{margin-top:7px;border:1px solid color-mix(in srgb, var(--ai) 30%, var(--rule));background:var(--ai-soft);border-radius:6px;padding:8px 10px;display:grid;gap:5px;font-size:13px;cursor:default}
+.prop .ph{font-family:var(--f-mono);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--ai)}
+.prop .was{text-decoration:line-through;color:var(--muted)}
+.prop .now{color:var(--ink)}
+.prop .now + .now{border-top:1px dashed var(--rule);padding-top:4px}
+.prop .why{color:var(--muted);font-size:12px}
+.qbox{margin-top:7px;border:1px solid var(--rule);background:var(--paper);border-radius:6px;padding:8px 10px;display:grid;gap:6px;font-size:13px;cursor:default}
+.qbox .qh{font-family:var(--f-mono);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+.qbox form{display:flex;gap:6px}
+.qbox input{flex:1;min-width:0;padding:4px 8px;border:1px solid var(--rule);border-radius:4px;background:var(--surface);color:var(--ink);font:inherit;font-size:13px}
+.qbox .ans{color:var(--muted)} .qbox .ans b{color:var(--ink);font-weight:500}
+@media (max-width: 640px){
+  .line{grid-template-columns:52px minmax(0,1fr)}
+  .kw{width:50px}
+  .flags{grid-column:2;grid-template-columns:auto auto auto;justify-content:start}
+}
+
+.unspec{margin:4px 14px 6px 12px;padding:8px 10px;border:1px dashed var(--warn);border-radius:6px;background:var(--warn-soft);display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;font-size:13px}
+.unspec .ut{flex:1;min-width:200px}
+.unspec .ut b{display:block;font-weight:600}
+.unspec .ut span{color:var(--muted)}
+.addrow{padding:4px 14px 8px 12px}
+.addform{display:flex;gap:6px;flex-wrap:wrap;padding:6px 14px 10px 12px}
+.addform select,.addform input{padding:5px 8px;border:1px solid var(--rule);border-radius:4px;background:var(--surface);color:var(--ink);font:inherit;font-size:13px}
+.addform select{font-family:var(--f-mono);font-size:12px}
+.addform input{flex:1;min-width:180px}
+.topics{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:6px 14px 10px 12px;font-size:12.5px;color:var(--muted)}
+.topics .chip{border-style:dashed}
+
+/* glossary */
+.gloss{display:grid}
+.grow-row{display:grid;grid-template-columns:140px minmax(0,1fr) auto;gap:4px 12px;padding:9px 14px;border-top:1px solid var(--rule);align-items:start}
+.grow-row:first-child{border-top:0}
+.grow-row .gt{font-weight:600}
+.grow-row .gd{color:var(--ink)}
+.grow-row .gflags{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+@media (max-width: 640px){.grow-row{grid-template-columns:1fr}.grow-row .gflags{justify-content:flex-start}}
+
+/* side panel */
+.sidehead{padding:14px 16px 10px;border-bottom:1px solid var(--rule);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sidehead h2{margin:0;font-size:15px;font-weight:600}
+.sidehead .sub{color:var(--muted);font-size:12.5px;width:100%}
+.qgroup{padding:10px 16px 6px}
+.qgroup h3{margin:0 0 6px;font-family:var(--f-mono);font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:500;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.qitem{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;width:100%;text-align:left;border:0;background:none;padding:7px 8px;border-radius:6px;border-left:3px solid transparent}
+.qitem:hover{background:var(--sunk)}
+.qitem.s3{border-left-color:var(--crit)} .qitem.s2{border-left-color:var(--accent)}
+.qitem .kw{width:auto;padding:1px 5px;font-size:10px}
+.qitem .qt{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qitem .qr{grid-column:2;font-size:12px;color:var(--muted)}
+.qempty{padding:20px 16px;color:var(--muted)}
+.detail{padding:14px 16px;display:grid;gap:14px}
+.detail .dtext{font-size:15px}
+.dl{display:grid;grid-template-columns:96px minmax(0,1fr);gap:6px 10px;font-size:13px}
+.dl dt{color:var(--muted)} .dl dd{margin:0}
+.mono{font-family:var(--f-mono);font-size:12px}
+.dsec h4{margin:0 0 6px;font-size:11px;font-family:var(--f-mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);font-weight:500}
+.issue{display:grid;gap:2px;padding:7px 9px;border-radius:6px;font-size:13px;margin-bottom:6px}
+.issue.crit{background:var(--crit-soft)} .issue.warn{background:var(--warn-soft)}
+.issue b{font-family:var(--f-mono);font-size:11px;letter-spacing:.04em}
+.issue.crit b{color:var(--crit)} .issue.warn b{color:var(--warn)}
+.editform{display:grid;gap:6px}
+.editform select,.editform textarea{padding:6px 8px;border:1px solid var(--rule);border-radius:4px;background:var(--paper);color:var(--ink);font:inherit;font-size:13px}
+.editform textarea{min-height:70px;resize:vertical}
+.editform .hint{font-size:12px;color:var(--muted)}
+.editform .row{display:flex;gap:6px;flex-wrap:wrap}
+
+.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%) translateY(20px);background:var(--ink);color:var(--paper);padding:9px 16px;border-radius:8px;font-size:13px;opacity:0;pointer-events:none;transition:opacity .2s, transform .2s;max-width:calc(100vw - 32px);z-index:50}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.filtnote{padding:10px 14px;color:var(--muted);font-size:13px}
+@media (prefers-reduced-motion: reduce){*{transition:none!important}}
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>Specs</h1>
+      <span class="proj">Kitchen Timer</span>
+      <span class="ex">Example data</span>
+    </div>
+    <div class="grow"></div>
+    <label class="search" for="q">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5" stroke="currentColor" stroke-width="1.6"/><path d="M11 11l3.5 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      <input id="q" type="search" placeholder="Search specs" autocomplete="off">
+    </label>
+    <details class="settings" id="settings">
+      <summary>Limits</summary>
+      <div class="panel">
+        <h3>Size and complexity limits</h3>
+        <p>Going over a limit raises a flag. Nothing is ever blocked.</p>
+        <label class="setrow" for="s-lineWords"><span>Words per line <span class="lv w">warning</span></span><input id="s-lineWords" type="number" min="5" max="80"></label>
+        <label class="setrow" for="s-nodeWords"><span>Words per node <span class="lv w">warning</span></span><input id="s-nodeWords" type="number" min="20" max="600"></label>
+        <label class="setrow" for="s-conds"><span>Conditions per line <span class="lv c">critical</span></span><input id="s-conds" type="number" min="1" max="6"></label>
+        <label class="setrow" for="s-nodeLines"><span>Lines per node <span class="lv c">critical</span></span><input id="s-nodeLines" type="number" min="2" max="30"></label>
+        <label class="setrow" for="s-depth"><span>Levels deep <span class="lv c">critical</span></span><input id="s-depth" type="number" min="1" max="8"></label>
+      </div>
+    </details>
+  </header>
+
+  <div class="summary" id="summary"></div>
+
+  <details class="key">
+    <summary>How to read a line</summary>
+    <div class="keygrid">
+      <div><b>Keyword</b><span>WHEN something happens · WHILE a state holds · IF something goes wrong · ALWAYS true</span></div>
+      <div><b>Who wrote it</b><span class="row"><span class="f you">YOU</span> you <span class="f ai">AI</span> the AI</span></div>
+      <div><b>Approval</b><span class="row"><span class="f approved">✓ Approved</span><span class="f pending">Needs you</span><span class="f draft">Draft</span></span></div>
+      <div><b>Reality</b><span class="row"><span class="f r-none">Not built</span><span class="f r-built">Built</span><span class="f r-pass">Test passing</span><span class="f r-fail">Test failing</span></span></div>
+      <div><b>Flags</b><span class="row"><span class="badge crit">Over complex</span><span class="badge crit">Conflict</span><span class="badge warn">Wordy</span><span class="badge warn">That's how</span><span class="badge warn">Stale</span></span></div>
+    </div>
+  </details>
+
+  <div class="main">
+    <div id="tree"></div>
+    <aside class="side" id="side" aria-live="polite"></aside>
+  </div>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(function(){
+const S = {
+  settings:{lineWords:20,nodeWords:150,conds:2,nodeLines:10,depth:3},
+  filter:'all', q:'', sel:null, adding:null, collapsed:new Set(), seq:100,
+  topics:['Offline','Privacy','What gets kept'],
+  glossary:[
+    {id:'g1',term:'timer',def:'One named countdown with a set time.',author:'you',approval:'approved'},
+    {id:'g2',term:'time left',def:'How much of the set time remains, shown as minutes:seconds.',author:'you',approval:'approved'},
+    {id:'g3',term:'Done',def:'A timer that reached zero and was stopped. It stays on the list until you delete it.',author:'ai',approval:'pending',conf:'sure'}
+  ],
+  conflicts:[{a:'al1',b:'r4',note:'"Rings until you stop it" and "Quiet hours: alarms flash instead of ringing" can\'t both be true at night.'}],
+  root:{id:'n-app',title:'Kitchen Timer',why:'Time several things cooking at once without thinking about it.',lines:[],children:[
+    {id:'n-list',title:'Timer list',why:'See every running timer at a glance.',lines:[
+      {id:'tl1',kw:'ALWAYS',text:'each [[timer]] shows its name and [[time left]]',author:'you',approval:'approved',reality:'pass',test:'timer-list › shows name and time left'},
+      {id:'tl2',kw:'WHEN',text:'you tap "New timer" → a new timer opens, ready to set',author:'you',approval:'approved',reality:'pass',test:'timer-list › new timer opens'},
+      {id:'tl3',kw:'WHILE',text:'there are no timers → show "No timers yet" and the New timer button',author:'ai',approval:'pending',reality:'none',conf:'sure'},
+      {id:'tl4',kw:'IF',text:'you try to add a 9th timer → say "8 timers is the limit"',author:'ai',approval:'draft',reality:'none',conf:'guess',
+        question:{q:'Should there be a limit at all? I guessed 8 because the list gets crowded on a phone.'}}
+    ],children:[
+      {id:'n-card',title:'Timer card',why:'Control one timer without opening it.',lines:[
+        {id:'tc1',kw:'WHEN',text:'you tap Start → it counts down once a second',author:'you',approval:'approved',reality:'pass',test:'timer-card › start counts down'},
+        {id:'tc2',kw:'WHEN',text:'you tap Pause → it stops and keeps its [[time left]]',author:'you',approval:'approved',reality:'built'},
+        {id:'tc3',kw:'WHEN',text:'you tap Reset → [[time left]] goes back to the set time',author:'you',approval:'approved',reality:'fail',test:'timer-card › reset restores set time'},
+        {id:'tc4',kw:'WHEN',text:'you tap Delete → it follows {{Danger asks first}}, then removes the timer',author:'you',approval:'approved',reality:'built',stale:'The delete code changed on Nov 22, after you approved this line.'},
+        {id:'tc5',kw:'IF',text:'the timer is paused and the app was closed or the phone was locked unless it already finished → it resumes from where it stopped',author:'you',approval:'approved',reality:'built',
+          proposal:{split:[{kw:'WHILE',text:'a timer is paused → it keeps its [[time left]], even if the app closes'},{kw:'IF',text:'a timer finished while the app was closed → it shows [[Done]] when you come back'}],conf:'sure',why:'This line packs four conditions. Two short lines say the same thing.'}}
+      ],children:[]}
+    ]},
+    {id:'n-set',title:'Setting a time',why:'Get a time in fast, with messy hands.',lines:[
+      {id:'sd1',kw:'WHEN',text:'you type minutes and seconds → the timer shows that time',author:'you',approval:'approved',reality:'pass',test:'set-time › typed time shows'},
+      {id:'sd2',kw:'WHEN',text:'you tap a preset (1, 3, 5 or 10 min) → the time is set to it',author:'you',approval:'approved',reality:'pass',test:'set-time › presets'},
+      {id:'sd3',kw:'IF',text:'the set time is zero → Start can\'t be tapped',author:'ai',approval:'pending',reality:'built',conf:'sure'},
+      {id:'sd4',kw:'WHEN',text:'you give a timer a name → the name you typed shows up on its card in the main list and also at the very top when you open the timer up',author:'you',approval:'approved',reality:'pass',test:'set-time › name shows',
+        proposal:{after:'you name a timer → the name shows on its card and at the top of the timer',conf:'sure',why:'Same meaning, 14 words instead of 30.'}},
+      {id:'sd5',kw:'WHEN',text:'you set a time → save it in localStorage so it survives a reload',author:'you',approval:'draft',reality:'built',
+        proposal:{after:'you reopen the app → every timer still has its set time',conf:'sure',why:'"localStorage" is how. This says what you see.'}}
+    ],children:[]},
+    {id:'n-alarm',title:'Alarm',why:'Know when food is done, even from another room.',lines:[
+      {id:'al1',kw:'WHEN',text:'a [[timer]] reaches zero → it rings until you stop it',author:'you',approval:'approved',reality:'pass',test:'alarm › rings at zero'},
+      {id:'al2',kw:'WHEN',text:'you tap Stop → ringing stops and the timer shows [[Done]]',author:'you',approval:'approved',reality:'pass',test:'alarm › stop'},
+      {id:'al3',kw:'WHILE',text:'the phone is on silent → the alarm still rings',author:'ai',approval:'draft',reality:'none',conf:'guess',
+        question:{q:'Should alarms ring through silent mode, or only vibrate?'}}
+    ],children:[],
+     unspecced:[{id:'u1',title:'Gives up ringing after 2 minutes',detail:'The code stops the alarm after 2 minutes. No spec says so, so another AI might ring forever.',
+       line:{kw:'IF',text:'nobody stops the alarm for 2 minutes → it goes quiet and the timer shows [[Done]]',reality:'built'}}]}
+  ]},
+  rules:{id:'n-rules',title:'Rules',why:'Things that are true everywhere, written once.',lines:[
+    {id:'r1',kw:'ALWAYS',name:'Danger asks first',text:'deleting or clearing anything asks before it happens',author:'you',approval:'approved',reality:'built'},
+    {id:'r2',kw:'ALWAYS',name:'Readable across the kitchen',text:'[[time left]] is the biggest thing on screen',author:'you',approval:'approved',reality:'pass',test:'look › time left is largest text'},
+    {id:'r3',kw:'ALWAYS',name:'Keyboard works',text:'every action can be done without touch',author:'ai',approval:'pending',reality:'none',conf:'sure'},
+    {id:'r4',kw:'WHILE',name:'Quiet hours',text:'quiet hours are on → alarms flash instead of ringing',author:'ai',approval:'pending',reality:'none',conf:'guess'}
+  ],children:[]}
+};
+const TOPIC_Q = {
+  'Offline':'What should happen with no internet? I think a timer app should work fully offline.',
+  'Privacy':'Does anything leave the device? If not, I\'ll write "nothing is ever sent anywhere".',
+  'What gets kept':'What survives closing the app: timers, names, presets, nothing?'
+};
+
+const SEV = {ok:0,warn:1,need:2,crit:3};
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const plain = t => t.replace(/\[\[(.+?)\]\]/g,'$1').replace(/\{\{(.+?)\}\}/g,'$1');
+const words = t => plain(t).split(/\s+/).filter(w => w && w !== '→').length;
+const HOW = /\b(localStorage|database|SQL|API|endpoint|modal|div|component|state variable|JSON|cache|cookie|click handler|React|server)\b/i;
+
+function allNodes(){ const out=[]; (function w(n,d){ out.push({n,d}); n.children.forEach(c=>w(c,d+1)); })(S.root,0); out.push({n:S.rules,d:0}); return out; }
+function find(id){ for(const {n} of allNodes()){ const i=n.lines.findIndex(l=>l.id===id); if(i>-1) return {line:n.lines[i],node:n,idx:i}; } return null; }
+function activeConflicts(id){ return S.conflicts.filter(c => (c.a===id||c.b===id) && find(c.a) && find(c.b)); }
+
+function issues(l){
+  const out=[], s=S.settings, p=plain(l.text||'');
+  const w=words(l.text||'');
+  const trig = p.split('→')[0];
+  const conds = (trig.match(/\b(and|or|unless|except)\b/gi)||[]).length + 1;
+  if(l.reality==='fail') out.push({sev:'crit',label:'Test failing',tip:`"${l.test}" is failing. The code doesn't do what this line says.`});
+  activeConflicts(l.id).forEach(c => out.push({sev:'crit',label:'Conflict',tip:c.note}));
+  if(conds > s.conds) out.push({sev:'crit',label:'Over complex',tip:`${conds} conditions in one line (limit ${s.conds}). Two AIs could read this differently. Split it.`});
+  if(w > s.lineWords) out.push({sev:'warn',label:'Wordy',tip:`${w} words (limit ${s.lineWords}).`});
+  if(HOW.test(p)) out.push({sev:'warn',label:"That's how",tip:`"${p.match(HOW)[0]}" describes how it's built. Specs say what you see, so any AI in any language builds the same thing.`});
+  if(l.stale) out.push({sev:'warn',label:'Stale',tip:l.stale});
+  return out;
+}
+const unanswered = l => l.question && !l.question.a;
+const needsYou = l => l.approval!=='approved' || !!l.proposal || unanswered(l);
+function lineSev(l){ let m=0; issues(l).forEach(i=>m=Math.max(m,SEV[i.sev])); if(needsYou(l)) m=Math.max(m,2); return m; }
+function subDepth(n){ return 1 + Math.max(0,...n.children.map(subDepth)); }
+function nodeIssues(n,d){
+  const out=[], s=S.settings;
+  const w = n.lines.reduce((a,l)=>a+words(l.text||''),0);
+  if(n.lines.length > s.nodeLines) out.push({sev:'crit',label:'Over complex',tip:`${n.lines.length} lines (limit ${s.nodeLines}). Split into child nodes.`});
+  if(d===0 && n!==S.rules && subDepth(n) > s.depth) out.push({sev:'crit',label:'Too deep',tip:`${subDepth(n)} levels (limit ${s.depth}).`});
+  if(w > s.nodeWords) out.push({sev:'warn',label:'Big node',tip:`${w} words (limit ${s.nodeWords}).`});
+  (n.unspecced||[]).forEach(u => out.push({sev:'warn',label:'Unspecced',tip:u.title, hidden:true}));
+  return out;
+}
+function stats(n,d){
+  const st={need:0,crit:0,warn:0,lines:0,pass:0};
+  n.lines.forEach(l=>{ st.lines++; if(l.reality==='pass') st.pass++; if(needsYou(l)) st.need++;
+    const is=issues(l); if(is.some(i=>i.sev==='crit')) st.crit++; else if(is.some(i=>i.sev==='warn')) st.warn++; });
+  nodeIssues(n,d).forEach(i=>{ if(i.sev==='crit') st.crit++; else st.warn++; });
+  n.children.forEach(c=>{ const cs=stats(c,d+1); for(const k in st) st[k]+=cs[k]; });
+  return st;
+}
+
+function matches(l){
+  if(S.q){ const hay=(plain(l.text||'')+' '+(l.name||'')).toLowerCase(); if(!hay.includes(S.q.toLowerCase())) return false; }
+  const is=issues(l);
+  switch(S.filter){
+    case 'need': return needsYou(l);
+    case 'crit': return is.some(i=>i.sev==='crit');
+    case 'warn': return is.some(i=>i.sev==='warn');
+    case 'fail': return l.reality==='fail';
+    case 'stale': return !!l.stale;
+  }
+  return true;
+}
+const filtering = () => S.filter!=='all' || !!S.q;
+
+function termDef(t){ const g=S.glossary.find(g=>g.term.toLowerCase()===t.toLowerCase()); return g?g.def:'Not in the glossary yet'; }
+function rich(t){
+  if(!t) return '<span class="empty-text">Waiting on your answer</span>';
+  let h = esc(t)
+    .replace(/\[\[(.+?)\]\]/g,(m,x)=>`<span class="term" title="${esc(termDef(x))}">${x}</span>`)
+    .replace(/\{\{(.+?)\}\}/g,(m,x)=>`<span class="ruleref" title="Rule">${x}</span>`);
+  const i = h.indexOf('→');
+  if(i>-1) h = `<span class="trig">${h.slice(0,i).trim()}</span><span class="arrow">→</span><span class="res">${h.slice(i+1).trim()}</span>`;
+  return h;
+}
+const APPR = {approved:['approved','✓ Approved'],pending:['pending','Needs you'],draft:['draft','Draft']};
+const REAL = {none:['r-none','Not built'],built:['r-built','Built'],pass:['r-pass','Test passing'],fail:['r-fail','Test failing']};
+function flagsHTML(l){
+  const a=APPR[l.approval], r=REAL[l.reality||'none'];
+  return `<div class="flags"><span class="f ${l.author}">${l.author==='you'?'YOU':'AI'}</span><span class="f ${a[0]}">${a[1]}</span><span class="f ${r[0]}">${r[1]}</span></div>`;
+}
+function confBadge(c){ return c ? `<span class="badge conf">AI: ${c==='sure'?'pretty sure':'guessing'}</span>` : ''; }
+
+function propHTML(l){
+  const p=l.proposal; if(!p) return '';
+  const body = p.split
+    ? `<div class="was">${rich(l.text)}</div>${p.split.map(s=>`<div class="now"><span class="kw" style="display:inline-block;width:auto;padding:0 5px;margin-right:6px">${s.kw}</span>${rich(s.text)}</div>`).join('')}`
+    : `<div class="was">${rich(l.text)}</div><div class="now">${rich(p.after)}</div>`;
+  return `<div class="prop"><div class="ph">AI suggests ${p.split?'splitting this':'a rewrite'} · ${p.conf==='sure'?'pretty sure':'guessing'}</div>${body}
+    ${p.why?`<div class="why">${esc(p.why)}</div>`:''}
+    <div class="inlineacts"><button class="btn pri" data-act="approve" data-id="${l.id}">Accept change</button><button class="btn" data-act="reject" data-id="${l.id}">Keep mine</button></div></div>`;
+}
+function qHTML(l){
+  const q=l.question; if(!q) return '';
+  if(q.a) return `<div class="qbox"><div class="qh">AI asked</div><div>${esc(q.q)}</div><div class="ans">You said: <b>${esc(q.a)}</b></div></div>`;
+  return `<div class="qbox"><div class="qh">AI asks</div><div>${esc(q.q)}</div>
+    <form data-form="answer" data-id="${l.id}"><input id="ans-${l.id}" placeholder="Your answer" autocomplete="off"><button class="btn pri" type="submit">Answer</button></form></div>`;
+}
+function lineHTML(l){
+  const sev=lineSev(l), is=issues(l);
+  const pendingNew = l.approval!=='approved' && !l.proposal;
+  let acts='';
+  if(pendingNew){
+    acts = `<div class="inlineacts"><button class="btn pri" data-act="approve" data-id="${l.id}" ${unanswered(l)?'disabled title="Answer the question first"':''}>Approve</button>${l.author==='ai'?`<button class="btn" data-act="reject" data-id="${l.id}">Reject</button>`:''}</div>`;
+  }
+  const badges = is.map(i=>`<span class="badge ${i.sev}" title="${esc(i.tip)}">${i.label}</span>`).join('') + (l.author==='ai'&&l.approval!=='approved'?confBadge(l.conf):'');
+  return `<div class="line s${sev}${S.sel===l.id?' sel':''}" data-act="select" data-id="${l.id}" tabindex="0">
+    <span class="kw k-${l.kw}">${l.kw}</span>
+    <div class="ltext">${l.name?`<span class="rname">${esc(l.name)}</span>`:''}${rich(l.text)}
+      ${badges?`<div class="badges">${badges}</div>`:''}
+      ${qHTML(l)}${propHTML(l)}${acts}
+    </div>
+    ${flagsHTML(l)}
+  </div>`;
+}
+function rollHTML(st){
+  let h='';
+  if(st.crit) h+=`<span class="pill crit">${st.crit} critical</span>`;
+  if(st.need) h+=`<span class="pill need">${st.need} need you</span>`;
+  if(st.warn) h+=`<span class="pill warn">${st.warn} warning${st.warn>1?'s':''}</span>`;
+  if(!h) h=`<span class="pill ok">all clear</span>`;
+  return h;
+}
+function nodeHTML(n,d){
+  const f=filtering();
+  const lines=n.lines.filter(matches);
+  const kids=n.children.map(c=>nodeHTML(c,d+1)).filter(Boolean);
+  const nis=nodeIssues(n,d);
+  const unsp=(n.unspecced||[]);
+  const nodeMatch = (S.filter==='warn' && unsp.length) || (!S.q && nis.some(i=>!i.hidden && (S.filter==='crit'?i.sev==='crit':S.filter==='warn'?i.sev==='warn':false)));
+  if(f && !lines.length && !kids.length && !nodeMatch) return '';
+  const st=stats(n,d);
+  const closed = S.collapsed.has(n.id) && !f;
+  const visIs = nis.filter(i=>!i.hidden);
+  return `<div class="node${closed?' closed':''}" data-depth="${d}">
+    <div class="nhead" data-act="toggle" data-id="${n.id}">
+      <button class="caret" aria-label="${closed?'Expand':'Collapse'} ${esc(n.title)}" aria-expanded="${!closed}" data-act="toggle" data-id="${n.id}"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="nmain">
+        <div class="ntitlerow"><span class="ntitle">${esc(n.title)}</span>
+          <div class="roll">${rollHTML(st)}${st.need?`<button class="btn" data-act="branch" data-id="${n.id}">Approve branch</button>`:''}</div>
+        </div>
+        <div class="nwhy">${esc(n.why)}</div>
+      </div>
+    </div>
+    ${visIs.length?`<div class="nissues">${visIs.map(i=>`<span class="badge ${i.sev}" title="${esc(i.tip)}">${i.label}: ${esc(i.tip)}</span>`).join('')}</div>`:''}
+    <div class="nbody">
+      ${lines.map(lineHTML).join('')}
+      ${(!f||S.filter==='warn')?unsp.map(u=>`<div class="unspec"><span class="badge warn">Unspecced</span><div class="ut"><b>${esc(u.title)}</b><span>${esc(u.detail)}</span></div><button class="btn" data-act="specit" data-node="${n.id}" data-id="${u.id}">Draft a spec for it</button></div>`).join(''):''}
+      ${n===S.rules && !f && S.topics.length?`<div class="topics">Not covered yet: ${S.topics.map(t=>`<button class="chip" data-act="topic" data-t="${esc(t)}">${esc(t)}?</button>`).join('')}</div>`:''}
+      ${!f?(S.adding===n.id?addForm(n):`<div class="addrow"><button class="btn ghost" data-act="add" data-id="${n.id}">+ Add line</button></div>`):''}
+      ${kids.join('')}
+    </div>
+  </div>`;
+}
+function addForm(n){
+  return `<form class="addform" data-form="add" data-id="${n.id}">
+    <select id="add-kw-${n.id}" aria-label="Keyword">${['WHEN','WHILE','IF','ALWAYS'].map(k=>`<option>${k}</option>`).join('')}</select>
+    <input id="add-text-${n.id}" placeholder="trigger → result" autocomplete="off" required>
+    <button class="btn pri" type="submit">Add</button><button class="btn ghost" type="button" data-act="add" data-id="">Cancel</button></form>`;
+}
+function glossHTML(){
+  const rows = S.glossary.filter(g=>!S.q || (g.term+' '+g.def).toLowerCase().includes(S.q.toLowerCase()))
+    .filter(g=>S.filter==='all'||S.filter==='need'&&g.approval!=='approved');
+  if(!rows.length) return filtering()?'':'<div class="filtnote">No words yet.</div>';
+  return rows.map(g=>`<div class="grow-row"><div class="gt">${esc(g.term)}</div><div class="gd">${esc(g.def)}</div>
+    <div class="gflags">${g.approval!=='approved'?`${confBadge(g.conf)}<button class="btn pri" data-act="gapprove" data-id="${g.id}">Approve</button><button class="btn" data-act="greject" data-id="${g.id}">Reject</button>`:''}
+    <span class="f ${g.author}">${g.author==='you'?'YOU':'AI'}</span><span class="f ${APPR[g.approval][0]}">${APPR[g.approval][1]}</span></div></div>`).join('');
+}
+
+function totals(){
+  const a=stats(S.root,0), b=stats(S.rules,0);
+  const t={}; for(const k in a) t[k]=a[k]+b[k];
+  t.need += S.glossary.filter(g=>g.approval!=='approved').length;
+  return t;
+}
+function renderSummary(){
+  const t=totals();
+  const st=(k,n,l)=>`<button class="stat ${k}${S.filter===k?' on':''}" data-act="filter" data-f="${k}"><span class="n">${n}</span><span class="l">${l}</span></button>`;
+  const chip=(k,l)=>`<button class="chip${S.filter===k?' on':''}" data-act="filter" data-f="${k}">${l}</button>`;
+  $('#summary').innerHTML = st('need',t.need,'need you') + st('crit',t.crit,'critical') + st('warn',t.warn,'warnings')
+    + `<div class="stat cov"><span class="n">${t.pass}<span style="font-size:14px;color:var(--muted)"> / ${t.lines}</span></span><span class="l">lines proven by a test</span></div>`
+    + `<div class="chips">${chip('all','Everything')}${chip('fail','Failing tests')}${chip('stale','Stale')}</div>`;
+}
+function renderTree(){
+  const app=nodeHTML(S.root,0), rules=nodeHTML(S.rules,0), gl=glossHTML();
+  const none = filtering() && !app && !rules && !gl;
+  $('#tree').innerHTML = `
+    <section class="section"><div class="sechead"><h2>Program</h2><p>What it does. Never how.</p></div>
+      <div class="treebox">${app||'<div class="filtnote">Nothing here matches.</div>'}</div></section>
+    <section class="section"><div class="sechead"><h2>Rules</h2><p>True everywhere. Lines refer to them by name.</p></div>
+      <div class="treebox">${rules||'<div class="filtnote">Nothing here matches.</div>'}</div></section>
+    <section class="section"><div class="sechead"><h2>Glossary</h2><p>One meaning per word. Dotted words in lines link here.</p></div>
+      <div class="treebox gloss">${gl||'<div class="filtnote">Nothing here matches.</div>'}</div></section>
+    ${none?'<div class="filtnote">Nothing matches. <button class="btn" data-act="filter" data-f="all">Show everything</button></div>':''}`;
+}
+
+function queueItems(){
+  const items=[];
+  for(const {n,d} of allNodes()) n.lines.forEach(l=>{ if(!needsYou(l)) return;
+    const reason = l.proposal ? (l.proposal.split?'AI suggests a split':'AI suggests a rewrite')
+      : unanswered(l) ? 'AI has a question' : l.author==='ai' ? 'AI added this' : 'Your draft';
+    const crit = issues(l).some(i=>i.sev==='crit');
+    const conf = l.proposal ? l.proposal.conf : l.conf;
+    const group = crit ? 'crit' : (!unanswered(l) && conf==='sure') ? 'quick' : 'think';
+    items.push({l,n,reason,group,sev:lineSev(l)});
+  });
+  S.glossary.filter(g=>g.approval!=='approved').forEach(g=>items.push({g,reason:'AI added a glossary word',group:g.conf==='sure'?'quick':'think',sev:2}));
+  return items;
+}
+function qItemHTML(it){
+  if(it.g) return `<button class="qitem s2" data-act="gfocus" data-id="${it.g.id}"><span class="kw">WORD</span><span class="qt">${esc(it.g.term)}: ${esc(it.g.def)}</span><span class="qr">${it.reason}</span></button>`;
+  const l=it.l;
+  return `<button class="qitem s${it.sev}" data-act="select" data-id="${l.id}"><span class="kw">${l.kw}</span><span class="qt">${esc(l.name?l.name+' · ':'')}${esc(plain(l.text||'(empty)'))}</span><span class="qr">${it.reason} · ${esc(it.n.title)}</span></button>`;
+}
+function renderQueue(){
+  const items=queueItems();
+  const g=k=>items.filter(i=>i.group===k);
+  const crit=g('crit'), quick=g('quick'), think=g('think');
+  let h=`<div class="sidehead"><h2>Review queue</h2><span class="pill need">${items.length}</span><div class="sub">Nothing is official until you approve it. Critical items come first. Quick ones can go in one click.</div></div>`;
+  if(!items.length) return $('#side').innerHTML = h+`<div class="qempty">You're caught up. Every line is approved.</div>`;
+  if(crit.length) h+=`<div class="qgroup"><h3>Critical first</h3>${crit.map(qItemHTML).join('')}</div>`;
+  if(quick.length) h+=`<div class="qgroup"><h3><span>Quick approvals</span><button class="btn pri" data-act="quick">Approve all ${quick.length}</button></h3>${quick.map(qItemHTML).join('')}</div>`;
+  if(think.length) h+=`<div class="qgroup"><h3>Needs thought</h3>${think.map(qItemHTML).join('')}</div>`;
+  $('#side').innerHTML=h;
+}
+function renderDetail(){
+  const f=find(S.sel); if(!f){ S.sel=null; return renderQueue(); }
+  const l=f.line, is=issues(l), r=REAL[l.reality||'none'], a=APPR[l.approval];
+  $('#side').innerHTML = `<div class="sidehead"><button class="btn ghost" data-act="close">← Queue</button><h2>${esc(f.node.title)}</h2><span class="mono" style="color:var(--faint);margin-left:auto">${l.id.toUpperCase()}</span></div>
+  <div class="detail">
+    <div class="dtext"><span class="kw k-${l.kw}" style="display:inline-block;margin-right:8px">${l.kw}</span>${l.name?`<b>${esc(l.name)}</b> · `:''}${rich(l.text)}</div>
+    <dl class="dl">
+      <dt>Wrote it</dt><dd>${l.author==='you'?'You':'The AI'}</dd>
+      <dt>Approval</dt><dd><span class="f ${a[0]}">${a[1]}</span></dd>
+      <dt>Reality</dt><dd><span class="f ${r[0]}">${r[1]}</span></dd>
+      <dt>Test</dt><dd>${l.test?`<span class="mono">${esc(l.test)}</span>`:'<span style="color:var(--muted)">No test linked</span>'}</dd>
+      <dt>ID</dt><dd><span class="mono">${l.id.toUpperCase()}</span> <span style="color:var(--muted);font-size:12px">stays the same when you reword</span></dd>
+    </dl>
+    ${is.length?`<div class="dsec"><h4>Flags</h4>${is.map(i=>`<div class="issue ${i.sev}"><b>${i.label.toUpperCase()}</b><span>${esc(i.tip)}</span></div>`).join('')}</div>`:''}
+    ${l.question||l.proposal?`<div class="dsec">${qHTML(l)}${propHTML(l)}</div>`:''}
+    ${l.approval!=='approved'&&!l.proposal?`<div class="inlineacts"><button class="btn pri" data-act="approve" data-id="${l.id}" ${unanswered(l)?'disabled title="Answer the question first"':''}>Approve</button>${l.author==='ai'?`<button class="btn" data-act="reject" data-id="${l.id}">Reject</button>`:''}</div>`:''}
+    <div class="dsec"><h4>Edit</h4>
+      <form class="editform" data-form="edit" data-id="${l.id}">
+        <select id="edit-kw" aria-label="Keyword">${['WHEN','WHILE','IF','ALWAYS'].map(k=>`<option${k===l.kw?' selected':''}>${k}</option>`).join('')}</select>
+        <textarea id="edit-text" aria-label="Line text">${esc(l.text||'')}</textarea>
+        <span class="hint">Write "trigger → result". Wrap glossary words in [[double brackets]] and rules in {{double braces}}.</span>
+        <div class="row"><button class="btn pri" type="submit">Save</button></div>
+      </form>
+    </div>
+  </div>`;
+}
+function renderSide(){ S.sel ? renderDetail() : renderQueue(); }
+function render(){ renderSummary(); renderTree(); renderSide(); }
+
+let tt; function toast(m){ const t=$('#toast'); t.textContent=m; t.classList.add('show'); clearTimeout(tt); tt=setTimeout(()=>t.classList.remove('show'),2600); }
+
+function approveLine(l){
+  const f=find(l.id);
+  if(l.proposal){
+    if(l.proposal.split){
+      const parts=l.proposal.split.map((s,i)=>({id:l.id+'-'+(i+1),kw:s.kw,text:s.text,author:'ai',approval:'approved',reality:l.reality==='pass'?'built':l.reality}));
+      f.node.lines.splice(f.idx,1,...parts);
+      if(S.sel===l.id) S.sel=parts[0].id;
+      return 'split';
+    }
+    l.text=l.proposal.after; delete l.proposal;
+  }
+  l.approval='approved';
+  return 'ok';
+}
+function approveIn(lines){ let done=0, skipped=0; [...lines].forEach(l=>{ if(!needsYou(l)) return; if(unanswered(l)){skipped++;return;} approveLine(l); done++; }); return {done,skipped}; }
+function subtreeLines(n){ return [...n.lines, ...n.children.flatMap(subtreeLines)]; }
+function nodeById(id){ return allNodes().map(x=>x.n).find(n=>n.id===id); }
+
+document.addEventListener('click', e=>{
+  const t=e.target.closest('[data-act]'); if(!t) return;
+  if(e.target.closest('input,textarea,select') && t.dataset.act==='select') return;
+  if(e.target.closest('.prop,.qbox') && t.dataset.act==='select') return;
+  const id=t.dataset.id, act=t.dataset.act;
+  switch(act){
+    case 'toggle': S.collapsed.has(id)?S.collapsed.delete(id):S.collapsed.add(id); renderTree(); return;
+    case 'select': S.sel = id; render(); if(window.innerWidth<=960) $('#side').scrollIntoView({behavior:'smooth',block:'start'}); return;
+    case 'close': S.sel=null; renderSide(); renderTree(); return;
+    case 'filter': S.filter = (S.filter===t.dataset.f && t.dataset.f!=='all') ? 'all' : t.dataset.f; render(); return;
+    case 'approve': { const l=find(id).line; const r=approveLine(l); toast(r==='split'?'Split into two lines. Both approved.':'Approved.'); render(); return; }
+    case 'reject': { const f=find(id); if(f.line.proposal){ delete f.line.proposal; toast('Kept your wording.'); }
+      else { f.node.lines.splice(f.idx,1); if(S.sel===id) S.sel=null; toast('Rejected. The AI won\'t suggest it again.'); } render(); return; }
+    case 'branch': { const n=nodeById(id); const r=approveIn(subtreeLines(n)); toast(`Approved ${r.done} in ${n.title}.`+(r.skipped?` ${r.skipped} still ha${r.skipped>1?'ve':'s'} a question.`:'')); render(); return; }
+    case 'quick': { const its=queueItems().filter(i=>i.group==='quick'); its.forEach(i=>{ if(i.g) i.g.approval='approved'; else approveLine(i.l); }); toast(`Approved ${its.length} quick items.`); render(); return; }
+    case 'add': S.adding = id||null; renderTree(); if(id) setTimeout(()=>{ const el=document.getElementById('add-text-'+id); el&&el.focus(); }); return;
+    case 'specit': { const n=nodeById(t.dataset.node); const i=n.unspecced.findIndex(u=>u.id===id); const u=n.unspecced[i];
+      n.lines.push({id:'n'+(S.seq++),...u.line,author:'ai',approval:'pending',conf:'sure'}); n.unspecced.splice(i,1); toast('The AI drafted a line. It\'s waiting for you.'); render(); return; }
+    case 'topic': { const tp=t.dataset.t; S.topics=S.topics.filter(x=>x!==tp); const nid='n'+(S.seq++);
+      S.rules.lines.push({id:nid,kw:'ALWAYS',name:tp,text:'',author:'ai',approval:'draft',reality:'none',conf:'guess',question:{q:TOPIC_Q[tp]}}); S.sel=nid; render(); return; }
+    case 'gapprove': S.glossary.find(g=>g.id===id).approval='approved'; toast('Word approved.'); render(); return;
+    case 'greject': S.glossary=S.glossary.filter(g=>g.id!==id); toast('Word rejected.'); render(); return;
+    case 'gfocus': S.filter='all'; S.q=''; $('#q').value=''; render(); document.querySelector('.gloss').scrollIntoView({behavior:'smooth',block:'center'}); return;
+  }
+});
+document.addEventListener('keydown', e=>{ if((e.key==='Enter'||e.key===' ') && e.target.classList.contains('line')){ e.preventDefault(); e.target.click(); } });
+document.addEventListener('submit', e=>{
+  const f=e.target; if(!f.dataset.form) return; e.preventDefault();
+  const id=f.dataset.id;
+  if(f.dataset.form==='answer'){ const v=f.querySelector('input').value.trim(); if(!v) return; const l=find(id).line; l.question.a=v;
+    if(!l.text) l.text = '';
+    toast('Answer saved. The AI will reword the line for you to approve.'); render(); }
+  if(f.dataset.form==='add'){ const n=nodeById(id); const kw=f.querySelector('select').value; const tx=f.querySelector('input').value.trim(); if(!tx) return;
+    n.lines.push({id:'n'+(S.seq++),kw,text:tx,author:'you',approval:'approved',reality:'none'}); S.adding=null; toast('Added. You wrote it, so it\'s already approved.'); render(); }
+  if(f.dataset.form==='edit'){ const l=find(id).line; const tx=$('#edit-text').value.trim(); if(!tx) return;
+    const changed = tx!==l.text || $('#edit-kw').value!==l.kw;
+    l.text=tx; l.kw=$('#edit-kw').value; if(!changed){ toast('No changes.'); return; }
+    l.approval='approved'; delete l.proposal;
+    if(l.reality && l.reality!=='none'){ l.stale='You changed this line after it was built. The code may not match it any more.'; toast('Saved. Marked stale until the code catches up.'); }
+    else toast('Saved.');
+    render(); }
+});
+$('#q').addEventListener('input', e=>{ S.q=e.target.value.trim(); renderTree(); renderSummary(); });
+['lineWords','nodeWords','conds','nodeLines','depth'].forEach(k=>{
+  const el=document.getElementById('s-'+k); el.value=S.settings[k];
+  el.addEventListener('input',()=>{ const v=parseInt(el.value,10); if(v>0){ S.settings[k]=v; render(); } });
+});
+document.addEventListener('click', e=>{ const d=$('#settings'); if(d.open && !d.contains(e.target)) d.open=false; });
+render();
+})();
+</script>

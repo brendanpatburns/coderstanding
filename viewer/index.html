@@ -50,12 +50,14 @@
         <button class="btn small" id="appsBtn" title="Every project: facts, open, refresh, rename, remove, add">Projects…</button>
         <button class="btn small" id="rescanBtn" title="Read the project's code again (runs niced in the background)">Refresh</button>
         <span class="appmsg" id="appMsg" role="status"></span>
+        <span class="appmsg" id="syncMsg" role="status" hidden></span>
         <span class="readonly-label" id="readOnlyLabel" hidden></span>
       </div>
       <div class="tabs" role="tablist">
         <button role="tab" id="tabGraphBtn" aria-selected="true" aria-controls="tabGraph">Graph</button>
         <button role="tab" id="tabStackBtn" aria-selected="false" aria-controls="tabStack">Stack &amp; deps</button>
         <button role="tab" id="tabToursBtn" aria-selected="false" aria-controls="tabTours">Tours</button>
+        <button role="tab" id="tabSpecsBtn" aria-selected="false" aria-controls="tabSpecs" title="What the program does, line by line: approve, check, build">Specs</button>
       </div>
       <span class="grow"></span>
       <span class="scanned muted" id="scanned"></span>
@@ -284,6 +286,58 @@
            aria-label="Resize the step panel" aria-controls="tourPanel"></div>
       <aside class="details tour-panel" id="tourPanel" aria-label="Step"></aside>
     </section>
+
+    <section id="tabSpecs" role="tabpanel" class="specs-tab" hidden>
+      <div class="sp-wrap">
+        <header class="sp-top">
+          <h1>Specs</h1><span class="sp-app" id="spApp"></span>
+          <div class="sp-tabs" role="tablist" aria-label="Specs or branches">
+            <button type="button" role="tab" id="spTabSpecs" data-act="sp-tab" data-tab="specs" aria-selected="true">Specs</button>
+            <button type="button" role="tab" id="spTabBranches" data-act="sp-tab" data-tab="branches" aria-selected="false" title="Spec branches: edits that are not true yet, batches, merging">Branches<span class="n" id="spBranchCount"></span></button>
+          </div>
+          <span class="grow"></span>
+          <label class="sp-search"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l3.5 3.5"/></svg><input id="spSearch" type="search" placeholder="Search specs" aria-label="Search specs" autocomplete="off"></label>
+          <button class="sp-pillbtn" id="spNeed" type="button" data-act="filter" data-filter="need" aria-pressed="false" title="Hide approved lines with no flags">Only what needs me</button>
+          <button class="sp-pillbtn" id="spUnbuilt" type="button" data-act="filter" data-filter="unbuilt" aria-pressed="false" title="Show the lines with no built code; tick approved ones to build them in a branch">Not built yet</button>
+          <span class="sp-acts"><button class="sp-dots" type="button" data-menu="page" aria-label="Page menu" aria-haspopup="menu" title="Limits, Copy for AI, Reload, add, filters">⋯</button></span>
+        </header>
+        <div id="spSpecsView">
+        <p class="sp-summary" id="spSummary"></p>
+        <p class="sp-neednote" id="spNeedNote" hidden></p>
+        <div class="sp-bbar" id="spBBar"></div>
+        <div class="sp-main">
+          <nav class="sp-outline" id="spOutline" aria-label="Spec tree"></nav>
+          <div class="sp-reader" id="spReader">
+            <select class="sp-pick" id="spPick" aria-label="Show spec"></select>
+            <div class="sp-crumbrow"><div class="sp-crumb" id="spCrumb"></div>
+              <label class="sp-switch" title="Keep the headers you are inside at the top while you scroll"><input type="checkbox" id="spPin" checked><span class="sp-track"></span>Pin headers</label></div>
+            <div class="sp-legend" aria-label="Key">
+              <span><span class="sp-mark ai"></span>AI draft: waits for you</span>
+              <span><span class="sp-mark ok"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 5.2l2 2L8 3"/></svg></span>Approved</span>
+              <span><span class="sp-f warn"><i></i></span>Worth a look</span>
+              <span><span class="sp-f ask dot"><i></i></span>Question for you</span>
+              <span><span class="sp-f crit dot"><i></i></span>Must fix</span>
+            </div>
+            <div id="spView"></div>
+            <div class="sp-pickbar sp-linepick" id="spPickBar" hidden></div>
+          </div>
+        </div>
+        </div>
+        <div class="sp-bview" id="spBranchesView" hidden></div>
+      </div>
+      <dialog class="apps-dialog sp-dialog" id="spDialog" aria-labelledby="spDialogTitle"></dialog>
+      <dialog class="apps-dialog sp-dialog" id="spLimitsDialog" aria-labelledby="spLimitsTitle">
+        <form id="spLimitsForm">
+          <header><h2 id="spLimitsTitle">Size and complexity limits</h2><button class="sp-dots" type="button" data-close aria-label="Close">✕</button></header>
+          <p class="sp-small">Going over a limit raises a flag on the line or spec. Nothing is ever blocked.</p>
+          <div id="spLimitRows"></div>
+          <label class="sp-small" for="spHowWords">Words that say <i>how</i>, not what (“that's how” warning)</label>
+          <textarea class="note-input" id="spHowWords" rows="3"></textarea>
+          <div class="sp-mrow"><button class="sp-btn" type="button" data-close>Cancel</button><button class="sp-btn pri" type="submit">Save limits</button></div>
+        </form>
+      </dialog>
+      <div class="sp-toast" id="spToast" role="status"></div>
+    </section>
   </main>
 </div>
 <script src="vendor/cytoscape.min.js"></script>
@@ -296,6 +350,7 @@
 <script src="panels.js"></script>
 <script src="field_help.js"></script>
 <script src="lists.js"></script>
+<script src="newest_loader.js"></script>
 <script src="refs.js"></script>
 <script src="copy_menu.js"></script>
 <script src="ruler.js"></script>
@@ -309,5 +364,7 @@
 <script src="comments.js"></script>
 <script src="tour_view.js"></script>
 <script src="spec_view.js"></script>
+<script src="spec_branches.js"></script>
+<script src="spec_page.js"></script>
 </body>
 </html>

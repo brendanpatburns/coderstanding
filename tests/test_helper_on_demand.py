@@ -90,7 +90,7 @@ def test_server_counts_pages_and_skips_monitors():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://{HOST}:{srv.server_port}"
     try:
-        assert get(base, "/api/alive") == {"alive": True}
+        assert get(base, "/api/alive") == {"alive": True, "sync": {}}
         assert helper.fetch_listing(port=srv.server_port) == {"initial": None, "apps": []}
         assert seen == [True, False]  # the heartbeat is a page, the tray/CLI poll is not
         deadline = time.monotonic() + 2  # the handler ends its request just after replying

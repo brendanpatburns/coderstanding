@@ -149,3 +149,14 @@ def test_import_guarded_by_import_error_is_optional(tmp_path):
     assert refs["PySide6.QtCore.QTimer"] == refs["yaml"] == ["import"]
     assert [w for w in graph.nodes["tray"].warnings if w["kind"] == "unresolved"] == \
         [{"kind": "unresolved", "count": 2}]  # PySide6 and yaml: no dependency file names them
+
+
+def test_imports_of_the_root_package_name_resolve(tmp_path):
+    """The repo root is a package (`mypkg/__init__.py`): `mypkg.x.y` is module `x.y`."""
+    root = tmp_path / "mypkg"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "test_work.py").write_text(
+        "import mypkg\nfrom mypkg.work import process\n\ndef test_it():\n    process()\n")
+    graph = scan_files(root, {"__init__.py": "", "work.py": "def process():\n    pass\n"})
+    found = edges(graph, "dependency")
+    assert ("test_work", "work") in found and ("test_work", "__init__") in found

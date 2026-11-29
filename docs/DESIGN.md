@@ -970,52 +970,120 @@ step text, without needing any audio file: the seek bar counts words (user, 2026
   `audio: rec (stale)` on a step's title line only when asked (`--audio`).
 - **Step view**: tours keep the compact step view (user decision, 2026-11-11).
 
-## 7d. Comments (built 2026-10-30)
+## 7d. Comments (built 2026-10-30; specs, rules, words and branches 2026-11-28)
 
-Comments on tours (first), later on specs and classes: the user shows the AI what to change on a
-tour it made, or talks to a co-worker about one. Everything stays local; co-workers share through
-git, so comments live next to the item and are committed with it. One store for every kind
-(`comments.py`); a kind plugs in with `add_kind(prefix, folder, owner)` (the owner says whether a
-target exists and which class/function a line comment anchors on). Tours do this in `tours.py`.
+Comments on tours (first), then on specs, rules, glossary words and spec branches (user,
+2026-11-28: "let me comment on the specs so if I want to remove one I can make for the bot to
+remove with a comment"; mock-up `docs/mockups/spec-comments.html` + `.notes.md`): the user shows the
+AI what to change, or talks to a co-worker about it. Everything stays local; co-workers share
+through git, so comments live next to the item and are committed with it. One store for the app
+(`comments.app_comments`, opened by `open_comments`; `Tours.comments` is the same store): a kind
+plugs in with `add_kind(prefix, folder, owner)` (the owner, or a function that makes it on first
+use, says whether a target exists, which class/function a line comment anchors on, and how
+listings name the item and its part: `comment_place`). Tours do this in `tours.py`, specs, rules
+and words in `cards.py` (`Cards`), branches in `spec_branches.py`.
 
-- **Targets**: `tour:<id>` (the whole tour) or `tour:<id>#<step key>`; the CLI also takes
-  `#<step number>`. A comment can be narrowed to a code line: stored as `anchor: {at, off}`, an
-  offset inside the step's code anchor, so it follows edits above it like tour code; gone
-  anchor = "Line gone". Or to quoted words of the text (`quote`).
-- **A comment**: `id` (8 hex), `target`, `by` (a real name), `ai` (only when true), `created`,
-  `changed` (every write), `edited` (text edits), `text` (Markdown, `[[links]]`), `parent`
-  (replies join the parent's thread and target), `resolved: {by, at}` on a thread's first
-  comment, `deleted` (the line stays, text gone; shown as "Deleted comment" while it has replies).
-- **Storage**: `<data>/tours/<id>.comments.jsonl`, one comment per line (sorted keys), sorted by
+- **Targets**: `tour:<id>` (the whole tour) or `tour:<id>#<step key>` (the CLI also takes
+  `#<step number>`); `spec:<id>`, `spec:<id>#<line id>`, `rule:<id>[#<line id>]`, `term:<id>`
+  (a glossary word); `branch:<id>`, `branch:<id>#<edit id>`. A tour comment can be narrowed to a
+  code line: stored as `anchor: {at, off}`, an offset inside the step's code anchor, so it follows
+  edits above it like tour code; gone anchor = "Line gone". Or to quoted words of the text (`quote`).
+- **A comment**: `id` (8 hex, unique across the whole app, so `--reply ID` finds one), `target`,
+  `by` (a real name), `ai` (only when true), `created`, `changed` (every write), `edited` (text
+  edits), `text` (Markdown, `[[links]]`), `want` (what it asks for: note (the default, not stored),
+  remove, change, merge), `to` (with `want: change`: the new words, e.g. `WHEN … → …`), `parent`
+  (replies join the parent's thread and target), `resolved: {by, at}` on a thread's first comment,
+  `deleted` (the line stays, text gone; shown as "Deleted comment" while it has replies).
+- **Waits**: an open thread waits **for the AI** while its last live word is a person's, and
+  **for a person** once the AI wrote last (a reply to read, a question). So the AI's own words are
+  never on its "to act on" list.
+- **Storage**: `<data>/<folder>/<id>.comments.jsonl` next to the item (`tours/`, `specs/`, `rules/`,
+  `glossary/`, `branches/`), one comment per line (sorted keys), sorted by
   thread (its first comment's target, time, id), then time; times in UTC milliseconds. The folder
   gets a `.gitattributes` with `*.comments.jsonl merge=union`, so two people's new lines merge
   without conflicts; a comment changed on both sides then appears twice and reading keeps the
   copy with the newest `changed`. The next write cleans the file up.
-- **Lost**: comments whose step (or tour) is gone are listed as lost (a "Lost step" chip in the
-  viewer, `lost tour comments: tour:walk#k9 2` in `warnings`), never dropped.
+- **Lost**: comments whose step, line, edit or item is gone are listed as lost (a "Lost step" chip
+  in the Tours tab, "Line gone" on its spec in the Specs tab, `(gone)` in listings, `lost tour
+  comments: tour:walk#k9 2` / `lost spec comments: spec:pose-snap#l9 1` in `warnings`), never
+  dropped. A resolved lost thread has nothing left to do and does not warn.
 - **Authors**: humans write under `notes.human_author()` = `$CODERSTANDING_USER`, else the repo's
   `git config user.name`, else the OS user (never "you"); the same name for notes and tour
   writes from the viewer. The AI writes as `claude` with `ai: true`; the UI says "AI".
   Anyone can resolve or reopen; only the author edits or deletes.
-- **CLI**: `tour <app> <id> --comments [--all]` (header `N open, M resolved`, then
-  `[id] step 2 Title path:line author: text`, replies indented); the lean `tour` text adds
-  `(2 open comments)` to a step's title line and the header. `comment <app> <target> "<text>"
-  [--line N] [--quote ..]`, `comment <app> --reply ID "<text>"`, `--resolve ID`, `--reopen ID`
-  (`--by NAME` writes as a human).
-- **API**: `GET /api/comments?target=<prefix>` (`tour:walk` = the tour and its steps) ->
-  `{me, comments: [{id, target, by, ai, created, edited, text, parent, thread, anchor, path,
-  line, line_lost, quote, resolved, deleted, lost}]}`; `POST /api/comments` `{target, text,
-  line?, quote?}` or `{parent, text}`; `PATCH /api/comments/<id>` `{text}` (own) or
-  `{resolved: bool}`; `DELETE /api/comments/<id>` (own). Writes answer `{me, comment,
-  comments}` (the item's comments); same write guards as every write (origin, JSON body);
-  someone else's comment = 403. Tour JSON carries `comments` (open threads) on the tour, each
-  step and each tours-list row.
+- **One listing** (`Comments.select(where, by, state, ai, kinds)`, the one filter behind the CLI,
+  the API and the viewer's counts): `comments <app> [WHERE] [--by NAME ...] [--ai] [--all |
+  --resolved]`. WHERE = nothing (every kind), an area (`specs`, `rules`, `glossary` / `words`,
+  `tours`, `branches`), an item with an optional part (`spec pose-snap [l2]`, `rule <id>`, `term
+  grip`, `tour walk [step 3]`, `branch <id> [e1]`), a target prefix (`spec:pose-snap#l2`) or a
+  pasted `@app …` ref (`comments.where_prefix`). `--by` = threads with a comment by that person
+  (starter or reply, any case); threads an AI started show only with `--ai` (its replies always
+  show); open by default. Header `N open (X for the AI, Y wait for a person), M resolved` (no
+  WHERE: open threads per area), then the groups **For the AI**, **Waits for a person** (and
+  **Resolved** with `--all`), lost threads last, `(M resolved: --all)`. A row: `[id] <want>
+  <kind> <item> <part> <author>, <age>`, then `line:` (the line's words), `to:`, `why:` (a note's
+  text sits on the row), replies indented, and for the AI's group `do:` hints (the branch commands
+  for a Remove / Change on a spec line or card, else reply and resolve). `tour <app> <id>
+  --comments [--all]` is an alias of `comments <app> tour <id>`; a comment ref (`ref`) prints its
+  thread the same way. The lean `tour` text adds `(2 open comments)` to a step's title line and the
+  header; `specs <app> --lines` adds the open counts to its header and one row under each line,
+  spec or word with an open thread (`comment c41f09a2 sam: remove: "why"`, `change to "…"`, `(AI
+  replied, waits for a person)`, lost ones under their spec as `(l9 gone)`).
+- **CLI writes**: `comment <app> <target> "<text>" [--line N] [--quote ..] [--want
+  note|remove|change|merge] [--to "WHEN …"]`, `comment <app> --reply ID "<text>"`, `--resolve ID`,
+  `--reopen ID` (`--by NAME` writes as a human).
+- **Branch links** (built 2026-11-28; user: the AI never answers a Remove / Change with "I can't", it
+  opens a branch): `branch <app> --new "<title>" --from-comment ID` (API: `POST /api/branches
+  {title, from_comment}`, `SpecBranches.from_comment`) opens a Draft branch for a comment on a spec,
+  rule or word, or joins the open branch that already edits that line or card (or that the thread
+  links), records the comment on the branch (`from_comments`) and posts the reply in the thread by
+  itself ("Opened branch “X” for this."), author = whoever opened it (an AI: `claude`, `ai: true`). The
+  reply carries `branch: <id>` (set by the tool, never typed); listings show the branch's name,
+  state, edit count and code worktree from it (`branch` in the API, `comment_branch` hook). A thread
+  that links a branch reads as **resolved** once the branch merged (`resolved: {by, at, branch,
+  title, ai, asked}`) and **open** again once it closed (`branch_note`: "Branch “X” was closed without
+  merging, so this is open again."), derived at read time (`Comments.derive`), never written; a
+  Resolve or Reopen by hand after that wins (Reopen stores `reopened`). **Ask AI to merge** = a
+  person's `want: merge` comment (a reply in the linked thread, or on the branch); the AI then may
+  `branch <app> <id> --merge --asked C` (`Comments.merge_asker`: C must be a person's open merge
+  comment on that branch or in a thread that links it; no `--anyway`). `do:` hints: `--from-comment`
+  for an open Remove / Change, `--merge --asked C` after a merge ask, and for a comment on a branch
+  the rework commands (reword, split, drop, add) in that branch.
+- **API**: `GET /api/comments?target=<prefix>` (the item form: `tour:walk` = the tour and its
+  steps, resolved and AI threads included) or `?where=<area|target prefix>&by=<name>[&by=…]
+  &state=open|resolved|all&ai=1` (as the CLI; default open, no AI-started threads) -> `{me,
+  comments: [{id, target, kind, item, title, part, words, want, to, waits, by, ai, created, edited,
+  text, parent, thread, anchor, path, line, line_lost, quote, resolved, deleted, lost}], counts:
+  {open, resolved, for_ai, for_person, by_area}}`; `GET /api/comments.txt?…` = the CLI text (Copy
+  for AI); `POST /api/comments` `{target, text, line?, quote?, want?, to?}` or `{parent, text,
+  want?}`; `PATCH /api/comments/<id>` `{text}` (own) or `{resolved: bool}`; `DELETE
+  /api/comments/<id>` (own). Writes answer `{me, comment, comments}` (the item's comments); same
+  write guards as every write (origin, JSON body); someone else's comment = 403. Tour JSON
+  carries `comments` (open threads) on the tour, each step and each tours-list row.
 - **Viewer** (`viewer/comments.js`, mounted by `tour_view.js` with a box in the step panel and one
   call after each render): the step's threads, "All on this tour (N open)" with Step links, a
   box to comment (Ctrl+Enter sends), Reply, Resolve (folded into a "Resolved by" summary) /
   Reopen, Edit / Delete on your own; a hover "+" in the code gutter starts a line comment, lines
   with open comments get a mark; open counts on the progress dots, the step list, the tour head
   and the tours list.
+- **Specs tab** (`CoderComments.specs` in `viewer/comments.js`, placed by `spec_page.js` and
+  `spec_branches.js`; design `docs/mockups/spec-comments.html`): every comment loads with the tab
+  (`GET /api/comments?state=all&ai=1`), never on a timer. A line, spec header or word shows a
+  comment bubble beside Approve on hover or focus ("…" → Comment…, key C, does the same); it opens
+  the box under it: **Note | Remove | Change to …** (Change shows the words now and an editable copy
+  with the keyword picker), a Why field, Cancel / Comment, Ctrl+Enter sends. With open threads the
+  bubble turns into an always-on badge with the comment count (purple while every thread waits for
+  the AI, accent when one waits for you) and the flags row gets the kind chip ("You: remove") and
+  "Waits for you" / "For the AI". The badge unfolds the threads in place: comments (an AI's says
+  "AI", tinted), a Change's Now / Change to rows with the changed words lit, a reply's branch link
+  ("Branch: X · Draft · 3 edits", "Code: <worktree>"), a footer with who it waits for ("Waits for
+  you: merge the branch" with Open branch / Merge myself… / Ask AI to merge on a linked open
+  branch) and Resolve, a Reply box. Resolved threads fold to "✓ Resolved by … · N comments", or
+  "AI merged branch X, as sam asked" / "branch X merged by sam" (click opens, Reopen). Threads whose line is gone show on their spec as "l3 gone". The summary
+  sentence adds "N comments open: X for the AI, Y waits for you"; the outline counts open threads
+  per card; "Only what needs me" keeps lines whose thread waits for you and hides the AI's, with a
+  note saying so. Branches view: a badge per branch row; a branch's page has a Comments box (its
+  threads and its edits', each labelled, and Comment on this branch).
 
 ## 7e. Location refs (backend built 2026-11-11)
 
@@ -1027,7 +1095,9 @@ a person or another program (like an editor pasting a location instead of the li
   Targets: `path:A-B` / `path:A` (lines of any repo file), `Class` / `Class#function` (the
   `views.resolve_target` forms), `doc.md#Heading`, `tour <id> [step N [lines A-B]]` (N is 1-based,
   `lines` = file line numbers of a line note or a selected excerpt), `comment <id>`, `spec <id>`,
-  `memo <id>`. Examples in `tests/fixtures/refs.json` (the viewer's JS tests read the same file).
+  `memo <id>`, `rule <id>`, `term <id>` (a glossary word), and a Specs-tab line `spec|rule <id> l2`.
+  The Specs tab's "…" menus (a line, a spec, a rule, a word) have **Copy address**: it copies this
+  ref (never the text); a rule, word or line ref opens the Specs tab on it (`tab=specs&spcard=<folder>/<id>&spline=l2`, `SpecPage.reveal`). Examples in `tests/fixtures/refs.json` (the viewer's JS tests read the same file).
 - **Hint for `path:A-B`**: the enclosing unit and the lines' offsets below the unit's first line:
   `(Class#function +3..+17)`, or `(Class +3..+17)` outside functions. If the file changed so the
   unit moved, the offsets find the lines again and a `warning` says so; without offsets (or when
@@ -1149,6 +1219,309 @@ Generic "how much is done" numbers for any project ("Draft 50% complete", a deco
   pills, number and chips; (8) light, dark, contrast and extreme themes: `--done` per theme
   (contrast tests), ring and text checked in each.
 
+## 7h. Specs page: behaviour lines (built 2026-11-25)
+
+User asks (2026-11-25): tiny, easy-to-read specs with sub-specs; "EVERY button and such should end up
+as a spec"; specs say **what, never how**: "If we give the specs to another AI we should get
+FUNCTIONALLY the same program but its code could be different languages"; the AI cleans up, drafts
+missing specs and adds new ones, but "should always run them by me": every part needs a human
+approved flag. Small is a goal, not a rule: wordy is a warning, over complex is critical, both
+limits configurable. Mock-up `docs/mockups/specs-page.html` (designed from the ground up, then fitted
+to the viewer's tokens, chips and words).
+
+- **Lines** (`spec_lines.py`): a spec's (or rule's) behaviours are list items in its body,
+  `- WHEN you tap Reset → time goes back <!-- {id: l3, by: sam, links: [Timer#reset]} -->`.
+  Keywords (EARS): WHEN (an event), WHILE (a state), IF (something goes wrong), WHERE (an optional
+  feature), ALWAYS (true everywhere); text `trigger → result`. The trailing comment holds the line's
+  details as a flow map, so the file reads and renders as a plain list; a hand-written line with no
+  comment is a person's, approved, and gets an id on the next save. Details: `id` (`l1`, `l2`, ...,
+  stable on rewording), `by`, `ai: true` (an AI draft) / `draft: true` (a person's draft; neither =
+  approved), `links` (CLI targets: the code that does it), `fp` (`[target, fingerprint]` pairs when
+  approved), `recheck`, `suggest` (one line = a rewrite, several = a split) + `why`, `remove` (+ `why`: a removal request), `ask` /
+  `answer`, `conflict`. Damaged details make the whole card unreadable (listed, never overwritten).
+- **Who may do what**: only a person approves (viewer writes, or `--by NAME`). **Every AI spec
+  change goes through a Branch** (user, 2026-11-28): an AI's new lines, rewordings, splits, removal
+  requests and new specs / rules / words are draft edits in a Draft branch (Spec branches below);
+  main (the approved specs) changes only on a merge. On main an AI only asks (`ask`), notes a
+  conflict, links code (`links`) and marks Still true: none of them changes words. A person's direct
+  edits on main stay as they are. Approving applies a suggestion (a split inserts the new lines
+  after it) and stamps the links' code; an open question blocks approving. A person's edit approves
+  the line; rewording a built line sets `recheck` (the code may not match the new words) until
+  Still true. `ai: true` lines, `suggest` and `remove` on main are old AI drafts from before the
+  rule (still shown and decided as below) until `specs <app> --move-ai-drafts` moves them.
+- **Removal** (user, 2026-11-26: "we should not allow you to remove them! BUT allow you to request a
+  human removal!"; 2026-11-28: through a Branch): an AI never deletes on main. Its removal request
+  (`--suggest-remove --why`) is a `remove` / `remove-card` edit in a Draft branch, merged by a
+  person; its `--delete-line` / `--delete` only drop its own branch edit
+  (`SpecBranches.ai_drop`). Old requests still on main: on a line `remove: true` + `why` in the
+  details, on a card `remove: <reason>` in its front matter. A person approving deletes
+  (`approve_line`, `approve_removal` = CLI `--accept --by`, `POST /api/<folder>/<id>/accept`);
+  rejecting keeps the item and drops the request (`reject_line`, `keep` = `--keep --by`, `POST
+  .../keep`). A request counts as waiting for a person, is a `think` queue item, and is skipped by
+  Approve branch (a deletion is always its own decision). The page and viewer are people, so their
+  DELETE routes stay. The viewer shows an old request as a quiet "AI asks to remove this" pill that
+  opens a note with the reason and Remove / Keep; it counts in the summary ("N removals asked") and
+  under Only what needs me.
+- **Reality** per line from its links (`Cards.reality`): `none` (no known code), `planned` (a stub,
+  `planned.is_built`), `built`, `tested` (`testcode.function_test_index`, else the class's covering
+  tests). **Stale** = a link's fingerprint changed since approval (the notes' fingerprints, DESIGN 10).
+- **Issues** (`spec_lines.text_issues`, `spec_page.SpecPage`): line: Over complex (critical; more
+  than `conditions` conditions in the trigger: 1 + its and / or / unless / except), Wordy (more than
+  `line_words`), That's how (a word from `spec_how_words`: localStorage, database, API, modal ...),
+  Conflict (critical, AI note), Stale, Recheck, Unknown link; spec: Over complex (more than
+  `node_lines` lines), Too deep (`depth`), Big spec (`node_words`). Limits in settings.json
+  `spec_limits` (defaults 20 / 150 / 2 / 10 / 3) and `spec_how_words`; never a rescan.
+- **Rules and glossary**: two more card kinds on the same store (`cards.RULE` in `rules/`, lines like
+  a spec's, true everywhere; `cards.TERM` in `glossary/`, title = the word, text = its one meaning).
+  Lines name them as `[[Rule title]]` / `[[word]]`. An AI's new rule or word is a `new-card` branch edit; old AI drafts on main are accepted like any card.
+- **Page** (`spec_page.SpecPage.json`, the one builder): the spec tree with each line's approval,
+  reality, tests, focus ids and issues, each spec's own issues and a roll-up (`crit`, `need`, `warn`,
+  `lines`, `tested`, `built`; a branch shows the worst under it), rules, glossary, totals, and the
+  **review queue**: `crit` (critical first), `quick` (a branch's AI edits: the branch view adds them,
+  approve all in one click; main has none, since every AI word change is a branch edit), `think`
+  (questions, a person's drafts, AI-drafted cards, old AI drafts on main with the
+  `--move-ai-drafts` hint).
+- **API**: `GET /api/specpage`, `GET /api/specpage.txt` (= `specs <app> --lines`, the tab's Copy for
+  AI) (lines and nodes carry `remove`, the reason is the line's `why`); `POST /api/specs|rules/<id>/lines` `{kw, text} | {line: "WHEN x → y"}, links?, position?`;
+  `PUT .../lines/<lid>` `{kw?, text?, links?}`; `DELETE .../lines/<lid>`; `POST .../lines/<lid>/approve
+  | reject | still-true | answer {answer}`; `POST /api/specpage/approve` `{items: [{folder, card,
+  line?}]} | {branch: card id, folder?: specs|rules}` -> `{approved, skipped, page}`; `PUT /api/specpage/limits` `{limits?,
+  how_words?}`. Line writes answer the whole page (the roll-ups change). Rules and glossary cards use
+  the card routes (`/api/rules`, `/api/glossary`).
+- **CLI** (for the AI; without `--by` every word change is a draft edit in a branch: `--branch
+  ID|TITLE`, else a new Draft branch named after the change; a change to a line or card an open
+  branch already edits joins that branch, so there is no clash, and a Ready one refuses until a
+  person moves it back to Draft): `spec <app> <id> --line "WHEN x → y" [--line-links A#f] [--why
+  ...]` (an `add` edit), `--line-id l3` with `--line-text` or `--suggest "..." ["..."] [--why]` (a
+  `change`; a split adds the extra lines after it), `--suggest-remove --why "..."` (a `remove`, on a
+  whole spec / rule / word a `remove-card`), `spec <app> --add "Title" [--parent] [--links]
+  [--text]` / `term <app> --add` (a `new-card`; no stage or priority until merged), `--delete-line`
+  / a card's `--delete` (drops only your own branch edit: on that line, the add edit `--line-id
+  e2`, or your new card); on main: `--ask`, `--conflict`, `--line-links` alone, `--still-true`,
+  and a card's `--set` of stage / priority / importance / links / level / parent (never title or
+  text). Person only (`--by NAME`): `--answer`, `--approve-line` (deletes a requested line),
+  `--reject-line`, on a card `--accept` (deletes a requested card) and `--keep`. `spec-rule` and
+  `term` work like `spec`. `specs <app> --lines` prints the page (`✓` approved, `~` AI draft, `?`
+  draft; `[reality, issues]`). `specs <app> --move-ai-drafts`: once, moves every old AI draft on
+  main into one Draft branch "AI drafts (moved)" (AI lines → adds after the line before them,
+  suggestions → changes (+ adds for a split), removal requests → removes, cards nobody touched
+  (and all under them) → new cards with their lines); a question on a moved line rides in the
+  edit's why, other questions stay on main; it backs up `specs/`, `rules/` and `glossary/` first
+  into `<data>/specs-backup-<date-time>/`, prints what moved and which cards keep AI fields on main
+  (a person touched them); a second run finds nothing.
+- **Viewer** (`viewer/spec_page.js`, a **Specs** tab beside Tours; `?tab=specs`; design:
+  `docs/mockups/specs-readable.html`, readable rebuild 2026-11-26): top bar = search (every spec and
+  rule), "Only what needs me" (hides approved lines with no flags; replaces the old review queue) and
+  the page "…" (Limits… dialog, Copy for AI, Reload, Add a spec / rule / word, on a branch Approve
+  every AI edit in this branch (`POST /api/branches/<id>/approve`), Show: Everything / needs me /
+  Must fix / Worth a look / Not built / Code changed); one summary sentence (lines, approved, drafts
+  (main's unapproved lines plus the AI's edits in open branches, or in the branch you view),
+  questions, must fix). Outline + reader: the tree of titles on the
+  left (worst flag as a dot; the spec you are reading is marked, scroll-spy by IntersectionObserver),
+  one branch (or Rules, or Glossary) at a time on the right as rounded nested cards with a tint step
+  per level. A line = approval mark, keyword column, rich text (`[[word]]` dotted with its meaning,
+  `[[Rule]]` as a chip), flags (warning = dot + word; question / must fix = pill; "AI has a rewording"
+  opens Accept change / Keep mine; the question pill opens the answer field), Approve on hover/focus
+  (disabled while a question is open; a spec's or rule's title and why, and a word, get the same hover
+  Approve wherever they wait for a person: an old AI draft card on main, an AI's new card or
+  title-and-why edit in a branch, which it approves as that edit), line "…" (Approve, Reject, Edit words, Details, Show in graph,
+  Still true, Delete). Spec "…": Approve all drafts, Approve title and why, Add a line, Add a sub-spec,
+  Edit, Details, Delete. Word "…": Approve, Edit, Reject/Delete. Details modal: approval and who, code
+  state, tests, code links with Show in graph (the graph tab focused on them), code changed since
+  approval + Still true, flags and AI notes, id and path. Pin headers (default on, remembered per
+  browser): the headers you are inside stay stacked at the top (sticky; stuck marks re-checked only
+  when IntersectionObservers fire). Collapse (2026-11-26, user: "We should have a collapse option"): every
+  spec, rule and the Glossary card folds to its header from a small chevron button left of the title
+  or a click on the title row (not the "…", count or links); a folded header shows a quiet summary
+  ("6 lines · 2 need you"). Page "…": Collapse all / Expand all; spec "…": Collapse children. Remembered
+  per app in this browser (`localStorage`, key `coderstanding.specs.folded:<app>`). Search and filters
+  show every match open (the chevron is off meanwhile); picking a card in the tree opens it; editing or
+  adding in a card opens it. Folding redraws nothing, so Pin headers and focus carry on. Narrow (container below 860px): the outline becomes a dropdown;
+  below 520px the keyword sits above the text. The Specs | Notes sidebar stays as it is.
+- **Comments** (DESIGN 7d, 2026-11-28): lines, specs, rules and words take comment threads (Note,
+  Remove, Change to …) in the reader; `specs --lines` shows the open ones under their line and
+  counts them in its header; the summary sentence and the outline count them too.
+- **Spec branches** (idea): pending spec edits that merge into the approved specs, linkable to a code
+  branch; the code side is the branch diff (7i).
+
+## 7i. Branch diff: what a code branch changed in the structure (built 2026-11-26)
+
+User ask (2026-11-26): "even supporting it actually scanning branches and it showing the CODE
+structure changes and such": the code side of spec branches (7h; a spec branch may link to a code
+branch or worktree). Backend, CLI and API only; the page is still being designed.
+
+- **Input**: the branch's own map (`worktree_app`, one map per worktree, refreshed like any reading
+  command) against the base **as it was where the branch split off** (default, like GitHub's
+  three-dot compare: only the branch's own changes; `--base`, default `main`). The split commit is
+  `git merge-base` (a read-only git call; packed objects cannot be read from git's files); its files
+  come from `git archive` into a temp folder (removed after: no checkout, no worktree), scanned once
+  into `<data>/basemaps/<commit>/` and reused. `--against-now` (API `against_now=1`) compares with the
+  base's current map instead. A branch name finds its worktree among the repo's git worktrees by
+  reading git's files (`worktrees.checkouts`: no subprocess, nothing checked out, nothing written); a
+  branch with no worktree is a plain error naming the checked-out branches. `--repo PATH` or the
+  current worktree work too.
+- **Compared** (`branch_diff.py`, `diff_graphs`; one pure function, `compare_branch` finds and maps
+  the two checkouts): own non-test classes and modules added, removed, changed (members added or
+  removed, file moved, size change, `edited` = its code fingerprint differs; empty file-level modules
+  are skipped); links = class-to-class lines added and removed (by pair, with their kinds); spec lines
+  whose linked code `changed` (fingerprint differs between the two maps) or `removed` (the base had
+  the code, the branch has not; links the base never had are new code, not a change; the specs read
+  are the branch's own, `target_key` and fingerprints as `Cards.stale_links`); test functions added
+  and removed (functions of runnable test files named like tests).
+- **Output**: first line `<app> diff <branch> vs <base>: +3 classes · −1 link · 4 spec lines touched ·
+  +2 tests` (only what is not zero, else `no structure changes`), then short lists (8 rows, `--all`
+  for every row and member). `GET /api/diff?app=&repo=|branch=&base=` returns the same data:
+  `{app, base, branch, summary{counts}, summary_text, classes{added,removed,changed}, links{added,
+  removed}, spec_lines[{card, line, text, links[{target, state}]}], tests{added,removed}}`; a plain 400
+  when nothing can be compared.
+- **Cost**: the first diff of a commit scans it (like a rescan, warm cache helps little); later ones
+  only refresh the branch's map.
+
+### Spec branches (built 2026-11-26)
+
+User asks (2026-11-26): "I saw a spec I want to change but rather than JUST editing it I want it to be
+part of a new change"; "maybe we do spec 'branches'? following a very GitHub-like way of doing
+things?"; later: pick many approved lines that are not built yet and tell the AI "do this". Mock-up
+`docs/mockups/spec-changes.html` + `.notes.md` (approved: "looks good"). User decisions: the term is
+**Branch**; a person may still edit an approved line's words directly on main (branches are for
+tracked changes to build); Coderstanding's own records, not git branches; only the person marks
+Ready and merges, or an AI merges when a person told it to (user, 2026-11-28); every AI spec change
+(a rewording too) goes into a Draft branch (user, 2026-11-28; it replaced "AI rewordings stay
+suggestions on main").
+
+- **Main** = the approved specs, the truth about the program now. A **branch** (`spec_branches.py`)
+  is a named set of edits that are not true yet: add a line, change a line (before → after), remove a
+  line, **build** a line (an approved line with no built code, words kept), a new spec / rule /
+  glossary word, or removing one, or a card's title and why (`change-card`: before → after; a word and
+  its meaning). Main never changes until a merge.
+- **Storage**: `<data>/branches/<id>.md`, front matter only (title, why, by, ai, state, created,
+  batch, code {worktree, branch}, merged (a time) + merged_by, merged_ai, merged_asked, merged_asked_in,
+  closed, code_merged + code_merged_by, from_comments, and an `edits:` block list: id, kind, folder, card,
+  line, after_line, before, before_text, after, links, title, text, parent, fp, made, by, ai, why); batches in
+  `<data>/branches/batches/<id>.md` (title, branches in order, code one|each|none, worktree). Plain text,
+  synced with the data repo (`!/*/branches/` in its whitelist).
+- **Base and clash**: each line edit keeps `before` (main's words then) and `fp` (its code's
+  fingerprints then). A clash = two open branches touch the same line or card, or main's words no
+  longer match `before` (or the line is gone). A clash blocks the merge; fix it by merging or closing
+  one branch, taking the edit out, or (main changed) **rebase**: the base becomes main's words now.
+- **Life cycle**: draft → ready (a person OKs it) → building (code linked: in a batch with a
+  worktree, or `--code-worktree/--code-branch`) → built (shown, never stored: the code checks pass)
+  → merged (archived; the file stays) · closed any time. **Merge checks**: code built (the linked
+  parts changed since the base; new / changed / build lines have built code), every new line has
+  links, tests (each such line `tested`), the code merged into main, marked Ready, no clash, and "you
+  approve the edits". Only "no clash" (and "has edits") blocks; merging is the approval.
+  **Merge asks first** (user, 2026-11-26: "Merge should ask me if the code's complete"): each open
+  check carries a plain-words `warn` ("The code branch X isn't merged into main yet", "2 lines aren't
+  built yet", "Not marked Ready", ...); `branch_json.warnings` lists them. With any, `merge` raises
+  `NeedsConfirm` unless confirmed: the page shows a dialog (Merge anyway / Cancel), the API answers
+  409 `{needs_confirm, warnings}` unless `confirm` is true, the CLI refuses unless `--anyway`. Ready is
+  only a warning line. **Code merged into main** skips the whole question (user, 2026-11-26): an AI (or
+  person) marks it after merging the code branch (`--code-merged`, records who and when), or it is
+  detected: the linked code branch's tip is in main's history (`filewalk.git_in_history`, read-only
+  git, no checkout) and differs from the branch's start commit, recorded in `code.start` (the
+  merge-base with main) when the code is linked, so a fast-forward merge counts and a new branch
+  with no commits does not (no recorded start: the tip must differ from main's tip). Merge then goes
+  straight through, in the page, CLI and API alike; only a clash still blocks. Built checks read the app's main map (after the
+  code merges and is rescanned); `/api/diff` shows the code branch itself.
+- **Merge** goes through the cards' line operations: a person's change = `edit_line` (approves,
+  recheck when it was built), an AI's change = a suggestion approved (`note_line` + `approve_line`, so
+  the line keeps the AI as author), adds = `add_line` (+ `approve_line` for an AI's) at `after_line`,
+  removes and removed cards last, build = approve if needed + Still true, change-card = the card's
+  title and why written as the edit's author; when the branch shows Built,
+  changed lines are stamped too. A line with an open question on main blocks the merge.
+- **Who**: an AI starts Draft branches (`branch <app> --new`, or by itself through `spec --line /
+  --suggest / --suggest-remove / --add`, 7h CLI) and adds edits only to Draft branches (its edits are
+  `ai: true` drafts; it may reword or drop only its own); a person marks Ready, moves back to Draft,
+  closes, rebases, approves an AI's edit (one, or all of a branch's at once) and merges (`--by NAME`;
+  the viewer is a person), or an AI merges when a person told it to: `--merge --asked C` (C = their
+  open `want: merge` comment, 7d Branch links); the asker is the approver of every edit, the branch
+  records `merged_by: claude`, `merged_ai: true`, `merged_asked: <person>` and shows "merged … by AI,
+  as sam asked".
+- **Batches**: Ready branches grouped in build order, code = one worktree for the batch (named after
+  it), one per branch, or none yet; with code they turn Building. The batch brief
+  (`branch <app> --brief ID`, `GET /api/batches/<id>.txt`) tells an AI what to build, in order.
+- **CLI**: `branch <app>` (list), `--new "Title" [--why]`, `branch <app> <id>` (show: checks and
+  edits), `--change CARD --line-id L --to "WHEN …"`, `--remove CARD --line-id L`, `--add CARD --line
+  "…" [--after L] [--links]`, `--build CARD[:L]` (CARD alone: every unbuilt approved line in it and its
+  sub-specs), `--remove-card CARD`, `--new-spec/--new-rule/--new-word TITLE [--text] [--parent]`,
+  `--folder rules|glossary`, `--edit-id E --to/--links`, `--drop-edit E`, person: `--approve-edit E`,
+  `--change-card CARD --to "Title" [--text "why"]`, `--new "Title" --from-comment ID` (7d Branch links),
+  `--ready`, `--draft`, `--close`, `--rebase [--edit-id E]`, `--merge [--anyway]` or an AI's `--merge
+  --asked C` (lists the open items
+  and refuses without `--anyway`), `--code-merged` (an AI may); `--code-worktree PATH
+  --code-branch NAME`; `--batch NAME --branches a,b --code one|each|none`, `--brief BATCH`.
+- **API**: `GET /api/branches` (list, batches), `GET /api/branches/<id>` (+ checks, edit_list), `POST
+  /api/branches {title, why?}`, `PUT /api/branches/<id> {title?, why?, code?}`, `POST
+  /api/branches/<id>/ready|draft|close|merge|rebase|code-merged|approve {edit?, confirm?}` (approve = every AI edit; merge with open
+  items: 409 `{error, needs_confirm, warnings}`; an AI's merge `{ai: true, asked: C}`: the CLI's check, no
+  confirm), `POST /api/branches/<id>/edits {kind,
+  folder?, card, line?, after?, links?, after_line?, title?, text?, parent?} | {kind: build, card,
+  whole: true} | {items: [{folder, card, line?}]}` (many builds), `PUT|DELETE
+  /api/branches/<id>/edits/<eid>`, `POST …/edits/<eid>/approve`, `POST /api/batches {title,
+  branches, code}`, `GET /api/batches/<id>.txt`. `GET /api/specpage` lines carry `pending` [{branch,
+  title, kind, edit, clash}] and `clash`; `?branch=<id>` answers the branch view: main with diff rows
+  (`diff`: before / after / removed / added / build, `edit`, `others`), new cards (`diff: added`),
+  per-card `edits`, and `branch` (the branch with checks).
+- **Viewer**: a Specs | Branches switch in the Specs tab's top bar. Specs view: a **Viewing** bar
+  (main: "N lines have edits waiting in a branch"; a branch: its state, edit count, "New edits go
+  here", the added / removed key, Open branch); the switcher menu lists main and open branches, "+ New
+  branch…", All branches. On main a touched line shows a quiet teal "Changing / Removing / To build in
+  <branch>" (the name switches to it) and a "Branches clash" pill. On a branch: Before (red tint) /
+  After (green tint) with changed words lit, Removed, Added, labelled in words, never struck through;
+  a build line keeps its look with a small "to build" mark; outline counts edits per spec. Line "…":
+  Edit words now (on main, right away), **Change / Remove / Build in a branch…** (an editor in place:
+  approved words, new words, a branch picker with "+ New branch…", Add to branch); spec "…": Add a line
+  / Build / Remove in a branch…; "+ Add a line in a branch" (on a branch: "to this branch") under the
+  top spec. **Not built yet** (pill beside Only what needs me): approved unbuilt lines get a tick box
+  and a pick bar "N picked · branch · Add to branch". Branches view: batches (state, code, Copy brief
+  for AI), open branches (edits in words, batch, code, clash or all checks pass, state pill; Ready
+  ones have a tick box → pick bar → **Make a batch** dialog: name, order by drag or ↑, code one / each /
+  none, Copy brief for AI, Make batch), merged and closed folded. Branch page: why, from main N ago,
+  by, batch, code; **Ready to merge?** checks with Mark ready, Approve and merge (off while blocked; with open items it asks first: a dialog listing them, Merge anyway / Cancel),
+  Close without merging, clash rows with "Use main's words as the base"; **Code changes** (when the
+  branch links a checked-out worktree path or a git branch and `GET /api/diff` answers: its summary
+  line and lists; else "not available yet"); **Edits** grouped by card. Viewing is remembered per app
+  (`localStorage` `coderstanding.specs.viewing:<app>`).
+
+## 7f. Auto-sync of the data folder (built 2026-11-28)
+
+The data home is often a private git repo (one folder per app). Opt-in, the viewer keeps it in
+step by itself, so spec edits reach the remote without a manual `sync.sh`.
+
+**Goals (checkable).** (1) Off unless the user setting `auto_sync` is `true` in
+`<config folder>/settings.json` (`userconfig.setting`). (2) A viewer write (any per-app POST/PUT/
+PATCH/DELETE except `/api/layout`) starts or restarts one timer (5 s); nothing else runs, no
+polling, no watcher. (3) When it fires: big files out (`CODERSTANDING_SYNC_LIMIT_MB`, 50), `git add
+-A`, commit `<app>: <specs, notes...> edited (<who>)`, `pull --rebase --no-autostash`, push; the
+same steps as `sync.sh`, in `datasync.py` only. (4) Only when the app's data folder is in a git
+repo with a remote that is not the app's own code repo; else silent. (5) Never breaks the save.
+(6) `coderstanding sync [<app>]` runs the same by hand (no app = the whole data home).
+**Non-goals.** No pull on start or on a schedule, no auto-resolve, no autostash, no sync of a data
+folder that lives inside the app's code repo (that repo's owner pushes), no token storage.
+
+**Approaches compared.** (a) A hook per route: many edits, easy to forget one. (b) A file watcher
+or poller: background work the tool must not do. (c) One hook in `route_write` plus a trailing
+timer (chosen): one place, work only after a save. What changed is read from `git status` (folder
+names: specs, rules, glossary, branches, memos, tours; notes.jsonl, fields.md), not from routes.
+
+**Auth.** Never in git config or a remote URL. Optional setting `auto_sync_token_file` (a path):
+its text is sent as `Authorization: token <text>` through `GIT_CONFIG_COUNT/KEY_0/VALUE_0`
+(`http.extraHeader`) for the pull and the push only. Without it git uses the user's normal
+credentials (`GIT_TERMINAL_PROMPT=0`: a prompt becomes a failure, not a hang).
+
+**Failures.** Offline, login refused, push rejected: the commit stays, the page shows a quiet note
+("Not synced: ..."), the next save tries again. A **conflict** (rebase cannot apply): the rebase is
+aborted (repo clean, local commit kept, nothing lost), a marker `.git/coderstanding-sync-conflict`
+lists the files, and the page shows a visible warning "Sync stopped: conflict with the remote in
+<files>. Use git to sort it out." until a sync works. While the marker exists, saves still commit
+locally but do not push; `coderstanding sync` retries, and when it stops again it prints the files,
+the data folder and the plain git steps. The page learns the state from the existing 3 s page
+heartbeat (`/api/alive` carries `sync`: {app: {level, text}}); no extra request.
+
+**Idle exit.** A waiting timer or a running sync counts as busy (`Hub.busy`), so the helper does not
+quit before the push. Offline guarantee (18): the opt-in `git pull`/`push` run in a separate git
+process the user switched on; every other git call stays `GIT_OFFLINE`.
+
 ## 8. Tech stack and external dependencies
 
 A second tab in the viewer (graph | stack & deps), filled by a **stack reader** step in the
@@ -1215,6 +1588,16 @@ like any other line. A toolbar switch hides all outside nodes.
   external nodes. When the marks change, `guess_levels` and `check_graph` run again over the own code,
   so library nodes give no hub, god, cycle or unused warning and no level to anything; their notes and
   domains stay (folder-rule domains too). Costs one pass per mark change, nothing per request.
+
+### Inside the repo (built 2026-11-26)
+
+A Stack-tab section after Dependencies: one row per pair of **top-level parts** (the first folder
+of a file; root files belong to no part), "A uses B", with how (edges between the parts: `linked`;
+loaded-by links from `Notes.loaders`, 9b: `loaded by name`), the link count and the three most used
+modules of B. A part using itself is left out; a repo with one part shows one quiet line. It is
+worked out per request (`stack.internal_deps`, no second walker: it reads the graph's edges and
+`Notes.loaders`), so loaded-by edits show without a rescan. `/api/stack` carries it as `internal`;
+`warnings <app>` prints `inside the repo: A uses B (...)` lines after the `outside` line.
 
 ### Communications nodes (built 2026-10-30)
 
@@ -1322,6 +1705,7 @@ started by `python -m`, an engine or tool loads a file. Say so by hand: "A is lo
 - **UI / CLI**: details panel "Loaded by" (links with author chip, Accept for AI drafts, Remove,
   picker over `/api/find`); `coderstanding set <app> A loaded_by=B,C loaded_how=...`; `node` text
   prints `loaded by: B (how)`.
+- **Stack tab**: the links between top-level parts also show in "Inside the repo" (section 8).
 
 Per-class **singleton** flag: guessed (autoload, static `Instance`), editable in notes. The
 viewer marks singletons with a badge.
@@ -2073,7 +2457,9 @@ The user runs it at work on company code: it must make **zero** outside calls (u
   initializer, the tray and the Claude hook.
 - **git** (`filewalk.git_files`): only `ls-files`, run with `-c protocol.allow=never -c
   core.fsmonitor=false` and `GIT_NO_LAZY_FETCH=1` (`offline.GIT_OFFLINE`), so no transport and no
-  partial-clone lazy fetch can run. No network subcommands anywhere (static test).
+  partial-clone lazy fetch can run. No network subcommands anywhere (static test), except the
+  opt-in data sync (7f): `datasync.py` runs `pull`/`push` only when the user set `auto_sync` or ran
+  `coderstanding sync`, in a separate git process; its other git calls keep `GIT_OFFLINE`.
 - **Server**: `make_server` refuses any non-loopback host; there is no CLI option for one (the
   hosted shell on the lab is a separate static server). Every response carries
   `Content-Security-Policy: default-src 'self'; connect-src 'self'; img-src 'self' data: blob:;

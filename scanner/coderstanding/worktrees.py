@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 MAPS_DIR = "worktrees"  # in the app's data folder
+BASE_MAPS_DIR = "basemaps"  # in the app's data folder: maps of commits (branch diff)
 RECORD = "worktree.json"  # {"path": worktree root, "signature": files' state at the last scan}
 
 
@@ -63,6 +64,25 @@ def head_commit(path):
         if line.endswith(" " + ref):
             return line.split()[0]
     return None
+
+
+def branch_of(path):
+    """The branch checked out at `path` (None when detached or not in a checkout)."""
+    gitdir = git_dir(path)
+    head = (gitdir / "HEAD").read_text().strip() if gitdir and (gitdir / "HEAD").exists() else ""
+    return head.removeprefix("ref:").strip().removeprefix("refs/heads/") if head.startswith("ref: refs/heads/") else None
+
+
+def checkouts(path):
+    """branch name -> checkout folder, for the main checkout and every git worktree of the repo
+    holding `path` (read from git's files, no subprocess; detached checkouts have no name)."""
+    common = git_common_dir(path)
+    if common is None:
+        return {}
+    folders = [common.parent] if common.name == ".git" else []
+    for record in sorted((common / "worktrees").glob("*/gitdir")):
+        folders.append(Path(record.read_text().strip()).parent)
+    return {branch: folder for folder in folders if folder.is_dir() and (branch := branch_of(folder))}
 
 
 def remote_url(path):

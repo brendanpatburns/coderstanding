@@ -118,15 +118,17 @@ function cardChip(cardId, folder) {
   return cards.folder === folder && cards.track === track() ? chipHtml(cards.track, cards.numbers[cardId]) : "";
 }
 
+const cardsGuard = NewestLoader.create();
 /** Fetch the chips' numbers for a card folder (before its list draws); none without a track. */
 async function loadCards(folder) {
+  const isNewest = cardsGuard.begin();
   const name = state.track && track();
   if (!name) { Object.assign(cards, { track: null, folder, numbers: {} }); return; }
   try {
     const answer = await api(`/api/progress?${new URLSearchParams({ track: name, cards: folder })}`);
-    Object.assign(cards, { track: answer.track, folder, numbers: answer.cards || {} });
+    if (isNewest()) Object.assign(cards, { track: answer.track, folder, numbers: answer.cards || {} });
   } catch {
-    Object.assign(cards, { track: null, folder, numbers: {} });  // an older helper: no chips
+    if (isNewest()) Object.assign(cards, { track: null, folder, numbers: {} });  // an older helper: no chips
   }
 }
 

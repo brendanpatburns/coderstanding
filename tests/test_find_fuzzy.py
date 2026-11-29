@@ -85,7 +85,7 @@ def test_tests_flag_lists_callers_and_nearest_tests(app, capsys):
 
 def test_linked_spec_text_is_searched(app, capsys):
     main(["spec", "t", "--add", "Rate limit", "--links", "CrashReporter",
-          "--text", "throttle uploads"])
+          "--text", "throttle uploads", "--by", "sam"])
     lines = run(capsys, "find", "t", "throttle")
     assert any(l.startswith("CrashReporter ") and "in: Rate limit" in l for l in lines)
 

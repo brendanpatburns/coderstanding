@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+- Specs tab: "Copy address" in the "…" menu of a line, spec, rule and word copies where it is
+  (`@app spec kitchen l2`, `@app rule danger`, `@app term health`), not its text. Pasted back, the
+  address opens the Specs tab on it (`rule`, `term` and line refs are new in `/api/ref`).
+- Spec branches: named sets of pending spec edits (add, change, remove or build a line; new or
+  removed specs, rules and words) that leave the approved specs alone until a person merges them.
+  View main or a branch in the Specs tab (before / after in place, changed words lit), start an
+  edit from a line's or spec's "…" menu, tick unbuilt lines under "Not built yet" to build them,
+  spot clashes, group Ready branches into batches with a brief for an AI, and approve and merge from
+  the branch page (Code changes show when `/api/diff` answers). Stored as plain files in
+  `<data>/branches/`. `coderstanding branch`, `/api/branches`, `/api/batches`,
+  `/api/specpage?branch=`.
+- Merging a spec branch asks first when it is not complete: code not merged into main, lines not
+  built or tested, not marked Ready. The page shows a calm dialog (Merge anyway / Cancel); the CLI
+  needs `--anyway`; the API answers 409 until `confirm`. `branch <app> <id> --code-merged` (an AI sets
+  it after merging the code) or a code branch with its own commits already in main's history (also
+  after a fast-forward) skips the question altogether. Ready is now only a warning.
+- Stack tab: "Inside the repo" lists which top-level part of the repo uses which (linked in code,
+  or loaded by name through loaded-by links), with counts and main modules. Also in `/api/stack`
+  (`internal`) and as `inside the repo:` lines in `warnings`.
+- `coderstanding diff <app> [--branch NAME | --repo PATH] [--base main] [--all]` and `GET /api/diff`: how a code branch's structure differs from main (classes, links, spec lines whose code changed, tests), with a one-line summary first. Shows only the branch's own changes since it split from main (`--against-now`: against main as it is now). Finds a branch's worktree from git's files; nothing is checked out.
+- Specs tab: specs as tiny trees of behaviour lines (WHEN / WHILE / IF / WHERE / ALWAYS, "trigger →
+  result"), written as what the program does, never how. Every line has an approval (only a person
+  approves; the AI drafts, suggests rewrites and splits, asks questions), a reality from its linked
+  code (no code, not built, built, tested) and flags (over complex and conflicts are critical; wordy,
+  "that's how", stale and recheck are warnings; limits are settings). Roll-ups per branch, a review
+  queue with one-click quick approvals, rules and a glossary. `coderstanding spec ... --line /
+  --line-id / --suggest / --ask`, `spec-rule`, `term`, `specs <app> --lines`, `/api/specpage`.
+- An AI can no longer delete what a person approved or edited (lines, specs, rules, words): it asks
+  with `--suggest-remove --why "reason"`, and a person approves (deleted) or keeps it. `/api/specpage`
+  shows the request (`remove`); `specs --lines` prints `remove? reason`.
+
 ## 0.3.0 (2026-11-12)
 
 - Progress tracks: per-box progress rings, a project number with its trend since the last scan,

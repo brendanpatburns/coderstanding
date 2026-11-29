@@ -11,8 +11,13 @@ from collections import Counter
 from pathlib import Path
 
 from . import app_settings, field_rules, refs, textout
+from .spec_lines import split_kw
+from .spec_page import SpecPage
+from .spec_branches import NeedsConfirm, SpecBranches, move_ai_drafts
+from .stack import internal_deps
 from .textout import short_namer
 from . import worktrees
+from .branch_diff import compare_branch
 from .apps import (AppError, data_home, graph_scan, candidates, data_for_add, load_names, load_registry, RELEVEL_SCOPES, SETTINGS, find_app, load_graph, register,
                    refresh_map, relevel, remove_app, rename_app, rescan, stale_repo_cache, worktree_app)
 from .graph_json import write_graph
@@ -31,6 +36,7 @@ from .name_reach import command_tests
 from .testcode import files_to_retest, is_test, is_test_path
 from .cards import KINDS, PRIORITIES, SORTS, SPEC, link_index, linked_texts, open_cards
 from .tours import open_tours, parse_view_pairs
+from .comments import SPEC_KINDS, WANTS, open_comments, where_prefix
 from .fingerprints import SourceLines, key_ranges
 from . import planned, progress
 from .views import (ALL_LINES, CONCRETE, EXPLAINED, LINES, EXPAND_ALL, IMPACT_DEPTH, SCENE_TYPE, brief, compute_view, diff_tests, effective_level, find, find_text,
@@ -431,9 +437,8 @@ def run_tour(args):
                 raise AppError("--text/--title/--note/--drop-note need --step N")
             return tour_edit(args, tours)
         data = tours.tour_json(tours.get(args.id))
-        if args.comments:
-            found = tours.comments.list_json(f"tour:{args.id}")
-            return print(textout.format_comments(app.name, data, found, show_resolved=args.all))
+        if args.comments:  # = `comments <app> tour <id> [--all]`
+            return print_comments(app, tours.comments, ["tour", args.id], (), "all" if args.all else "open")
         if args.md:
             text = textout.tour_markdown(app.name, data)
             if args.output:
@@ -494,7 +499,7 @@ def add_tour(commands):
                         "still match today's code")
     parser.add_argument("--by", help="author name (default: claude, saved as an AI draft)")
     parser.add_argument("--comments", action="store_true", help="the open comment threads "
-                        "(ids for `comment --reply/--resolve`)")
+                        "(= `comments <app> tour <id>`; ids for `comment --reply/--resolve`)")
     parser.add_argument("--all", action="store_true", help="with --comments: resolved ones too")
     # Python 3.11's argparse loses positionals that follow an option (`tour app id --draft T A B`).
     allow_options_before_positionals(parser)
@@ -516,6 +521,26 @@ def run_cards(args):
     print(textout.format_cards(app.name, data))
 
 
+def run_spec_page(args):
+    """`specs <app> --lines`: the specs page as text (every behaviour line, rules, glossary)."""
+    app, graph, notes = open_app(args)
+    print(textout.format_spec_page(app.name, SpecPage(app, graph, notes).json(),
+                                   open_comments(app, graph, notes).select(kinds=SPEC_KINDS)))
+
+
+def run_move_ai_drafts(args):
+    """`specs <app> --move-ai-drafts`: the one-time move of old AI drafts on main into a branch."""
+    app, graph, notes = open_app(args)
+    branches = SpecBranches(app.data, SpecPage(app, graph, notes))
+    print(textout.format_moved(app.name, branches, move_ai_drafts(branches, app.data)))
+
+
+def run_cards_or_page(args):
+    if getattr(args, "move_ai_drafts", False):
+        return run_move_ai_drafts(args)
+    return run_spec_page(args) if getattr(args, "lines", False) else run_cards(args)
+
+
 def add_cards(commands, kind, help_text):
     parser = commands.add_parser(KINDS[kind].folder, help=help_text)
     app_args(parser, view_options=False)
@@ -527,7 +552,15 @@ def add_cards(commands, kind, help_text):
     parser.add_argument("--priority", choices=PRIORITIES, help="only this work priority")
     parser.add_argument("--importance", choices=PRIORITIES, help="only this importance")
     parser.add_argument("--sort", choices=SORTS, help="list sorted (priority/importance: high first)")
-    parser.set_defaults(run=run_cards, kind=kind)
+    if KINDS[kind].has_lines:
+        parser.add_argument("--lines", action="store_true",
+                            help="the specs page: every behaviour line with its approval, reality "
+                                 "and issues, then rules, glossary and what waits for a person")
+        parser.add_argument("--move-ai-drafts", action="store_true",
+                            help="once: move every old AI draft on main (draft lines, rewordings, removal "
+                                 "requests, AI cards) into one Draft branch \"AI drafts (moved)\"; backs up "
+                                 "specs/, rules/ and glossary/ first; a second run finds nothing")
+    parser.set_defaults(run=run_cards_or_page, kind=kind)
 
 
 LIST_FIELDS = ("links", "links+", "links-")
@@ -567,11 +600,153 @@ def card_values(args, old):
     return values
 
 
+LINE_OPTIONS = ("line", "line_text", "line_links", "suggest", "why", "ask", "conflict", "answer",
+                "approve_line", "reject_line", "still_true", "delete_line", "suggest_remove")
+NEW_CARD_EXTRAS = ("stage", "priority", "importance", "level", "set")  # not part of a new-card edit
+
+
+def print_ai_edits(app, result):
+    """What an AI's spec change became: draft edits in a branch a person merges (DESIGN 7h)."""
+    branch, made, how = result
+    where = {"joined": "branch {} (it already edits this)", "named": "branch {}",
+             "new": "new Draft branch {}"}[how].format(branch.id)
+    for edit in made:
+        print(f"added {edit.id} {edit.kind} {edit.card}" + (f" {edit.line}" if edit.line else "")
+              + f" to {where} (AI draft)")
+    print(f"main changes only when a person merges it: `branch {app} {branch.id}`")
+
+
+def run_ai_line(args, app, cards, branches, links):
+    """An AI's options on a main line: words go into a branch (--line-text / --suggest = a
+    change, several = a split; --suggest-remove = a remove); --ask / --conflict and code
+    links (--line-links alone) stay on main, they change no words."""
+    lid, folder = args.line_id, cards.kind.folder
+    if args.line_text is not None and args.suggest:
+        raise AppError("give --line-text or --suggest, not both")
+    words = args.line_text if args.line_text is not None else args.suggest[0] if args.suggest else None
+    if args.suggest_remove and words is not None:
+        raise AppError("--suggest-remove takes the line out: give no new words with it")
+    if args.ask is not None or args.conflict is not None:
+        cards.note_line(args.id, lid, ask=args.ask, conflict=args.conflict)
+        print(f"noted on {args.id} {lid} (a question or conflict stays on main: it changes no words)")
+    if words is not None:
+        return print_ai_edits(app.name, branches.ai_edit(
+            "change", AI_AUTHOR, args.branch, folder, card=args.id, line=lid, after=words,
+            more=args.suggest[1:] if args.suggest else (), links=links, why=args.why or ""))
+    if args.suggest_remove:
+        if not (args.why or "").strip():
+            raise AppError("a removal request needs a reason: --why \"...\"")
+        return print_ai_edits(app.name, branches.ai_edit("remove", AI_AUTHOR, args.branch, folder,
+                                                         card=args.id, line=lid, why=args.why))
+    if links is not None:
+        cards.edit_line(args.id, lid, AI_AUTHOR, links=links)
+        return print(f"linked {args.id} {lid} to {', '.join(links) or 'nothing'}")
+    if args.why is not None:
+        raise AppError("--why goes with --line, --line-text, --suggest or --suggest-remove")
+    if args.ask is None and args.conflict is None:
+        raise AppError("nothing to do: see `coderstanding spec --help`")
+
+
+def run_line(args, app, cards, by, ai, branches):
+    """The behaviour-line options of `spec` / `spec-rule` (DESIGN 7h); prints what happened.
+    An AI's word changes go into a Draft branch (`branches`), never onto main."""
+    links = [t.strip() for t in args.line_links.split(",") if t.strip()] if args.line_links is not None else None
+    if args.line is not None:
+        if args.line_id:
+            raise AppError("--line adds a new line; use --line-text to reword --line-id")
+        if ai:
+            return print_ai_edits(app.name, branches.ai_edit("add", by, args.branch, cards.kind.folder, card=args.id,
+                                                             after=args.line, links=links or [], why=args.why or ""))
+        line = cards.add_line(args.id, *split_kw(args.line), by=by, links=links or [], why=args.why or "")
+        return print(f"added {args.id} {line.id} by {by}")
+    if not args.line_id:
+        raise AppError("give --line-id LID (see `coderstanding spec <app> <id>`)")
+    lid = args.line_id
+    person = not ai
+    if args.approve_line or args.reject_line or args.answer is not None:
+        if not person:
+            raise AppError("only a person approves, rejects or answers: add --by NAME")
+    if args.approve_line:
+        done = cards.approve_line(args.id, lid, by)
+        if not done:
+            return print(f"removed {args.id} {lid} (removal approved by {by})")
+        return print(f"approved {args.id} {', '.join(l.id for l in done)} by {by}")
+    if args.reject_line:
+        return print(f"rejected {args.id} {lid}" + ("" if cards.reject_line(args.id, lid) else " (deleted)"))
+    if args.delete_line:
+        if ai:  # its own branch edit on that line (or the add edit LID), never a main line
+            branch, gone = branches.ai_drop(args.branch, cards.kind.folder, args.id, lid)
+            return print(f"dropped {', '.join(gone)} from branch {branch.id}")
+        cards.delete_line(args.id, lid)
+        return print(f"deleted {args.id} {lid}")
+    if args.still_true:
+        cards.line_still_true(args.id, lid)
+        return print(f"{args.id} {lid} still true for the code as it is now")
+    if args.answer is not None:
+        cards.answer_line(args.id, lid, args.answer)
+        return print(f"answered {args.id} {lid}")
+    if ai:
+        return run_ai_line(args, app, cards, branches, links)
+    if args.line_text is not None or links is not None:
+        kw, text = split_kw(args.line_text) if args.line_text is not None else (None, None)
+        cards.edit_line(args.id, lid, by, kw=kw, text=text, links=links)
+    if any(getattr(args, n) not in (None, False) for n in ("suggest", "why", "ask", "conflict", "suggest_remove")):
+        if args.suggest or args.ask or args.suggest_remove:
+            raise AppError("--suggest, --ask and --suggest-remove are the AI's: a person edits with --line-text")
+        cards.note_line(args.id, lid, why=args.why, conflict=args.conflict)
+    print(f"saved {args.id} {lid} by {by}")
+
+
+def run_ai_card(args, app, cards, branches):
+    """An AI's card options on a spec, rule or word (DESIGN 7h): a new card, a removal request
+    and taking back its own new card are branch edits; on main it deletes and rewords nothing.
+    Returns True when it handled the command."""
+    folder = cards.kind.folder
+    if args.add is not None:
+        extras = [n for n in NEW_CARD_EXTRAS if getattr(args, n, None) is not None]
+        if extras or args.id:
+            raise AppError("an AI's new card is a branch edit: a title, --text, --parent and --links only "
+                           f"(no id, no --{', --'.join(extras) or 'set'}); set the rest after a person merges it")
+        links = [c.strip() for c in args.links.split(",") if c.strip()] if args.links else []
+        print_ai_edits(app.name, branches.ai_edit("new-card", AI_AUTHOR, args.branch, folder, title=args.add,
+                                                  text=args.text or "", parent=args.parent or "", links=links))
+        return True
+    if args.delete:
+        branch, gone = branches.ai_drop(args.branch, folder, args.id)
+        print(f"dropped {', '.join(gone)} from branch {branch.id}")
+        return True
+    if args.suggest_remove:
+        if not (args.why or "").strip():
+            raise AppError("a removal request needs a reason: --why \"...\"")
+        print_ai_edits(app.name, branches.ai_edit("remove-card", AI_AUTHOR, args.branch, folder,
+                                                  card=args.id, why=args.why))
+        return True
+    words = dict(i.partition("=")[::2] for i in args.set or [] if i.partition("=")[0].strip() in ("title", "text"))
+    if args.text is not None or words:
+        print_ai_edits(app.name, branches.ai_edit("change-card", AI_AUTHOR, args.branch, folder, card=args.id,
+                                                  title=words.get("title", "").strip(),
+                                                  text=args.text if args.text is not None else words.get("text", "")))
+        if len(words) < len(args.set or []):
+            print("note: only the title and text went into the branch; set the rest with --by NAME, or after the merge")
+        return True
+    return False
+
+
 def run_card(args):
     app, graph, notes = open_app(args)
-    cards = open_cards(app, graph, notes, args.kind)
     by, ai = (args.by, False) if args.by else (AI_AUTHOR, True)
+    specs_kind = args.kind != "memo"
+    branches = SpecBranches(app.data, SpecPage(app, graph, notes)) if specs_kind else None
+    cards = branches.cards(KINDS[args.kind].folder) if specs_kind else open_cards(app, graph, notes, args.kind)
     try:
+        whole_card = args.suggest_remove and not getattr(args, "line_id", None)
+        if cards.kind.has_lines and not whole_card \
+                and any(getattr(args, n, None) not in (None, False) for n in LINE_OPTIONS):
+            if not args.id:
+                raise AppError(f"give the {args.kind}'s id")
+            return run_line(args, app, cards, by, ai, branches)
+        if ai and specs_kind and (args.add is not None or args.id) and run_ai_card(args, app, cards, branches):
+            return
         if args.add is not None:
             card_id = args.id or cards.new_id(args.add)
             if card_id in cards.cards:
@@ -580,8 +755,26 @@ def run_card(args):
         elif not args.id:
             raise AppError(f"give an id (see `coderstanding {cards.kind.folder}`), or --add \"Title\"")
         elif args.delete:
+            if ai and not cards.ai_draft_only(cards.get(args.id)):  # memos: an AI deletes only its own
+                raise AppError(f"a person wrote or edited {args.kind} {args.id}: an AI cannot delete it")
             moved = cards.delete(args.id)
             return print(f"deleted {args.id}" + (f"; moved up: {', '.join(moved)}" if moved else ""))
+        elif args.suggest_remove:
+            if not ai:
+                raise AppError("--suggest-remove is the AI's: a person deletes with --delete")
+            cards.suggest_removal(args.id, args.why)  # a memo (specs, rules and words: run_ai_card)
+            return print(f"asked a person to remove {args.id}: {cards.get(args.id).remove}")
+        elif args.keep:
+            if ai:
+                raise AppError("only a person keeps a card: add --by NAME")
+            cards.keep(args.id)
+            return print(f"kept {args.id}: removal request dropped")
+        elif args.accept and cards.get(args.id).remove:
+            if ai:
+                raise AppError("only a person approves a removal: add --by NAME")
+            moved = cards.approve_removal(args.id)
+            return print(f"removed {args.id} (removal approved by {by})"
+                         + (f"; moved up: {', '.join(moved)}" if moved else ""))
         elif args.accept:
             card, kept = cards.accept(args.id, by=args.by or HUMAN_AUTHOR), []
         else:
@@ -600,8 +793,29 @@ def run_card(args):
         print(f"problem: {problem}")
 
 
-def add_card(commands, kind, help_text):
-    parser = commands.add_parser(kind, help=help_text)
+def add_line_args(parser):
+    group = parser.add_argument_group("behaviour lines (DESIGN 7h; an AI's word changes become draft "
+                                      "edits in a branch, only a person approves and merges)")
+    group.add_argument("--line", metavar="\"WHEN x → y\"",
+                       help="add a line: WHEN / WHILE / IF / WHERE / ALWAYS, then trigger → result")
+    group.add_argument("--line-id", metavar="LID", help="the line the options below change (l1, l2, ...)")
+    group.add_argument("--line-text", metavar="\"WHEN x → y\"",
+                       help="reword it (an AI: a change edit in a branch, like --suggest)")
+    group.add_argument("--line-links", metavar="A,B>C,D#f", help="the code that does it (\"\" clears)")
+    group.add_argument("--suggest", nargs="+", metavar="\"WHEN x → y\"",
+                       help="AI: a rewrite (one line) or a split (several), as edits in a branch")
+    group.add_argument("--ask", help="AI: ask the person a question about the line")
+    group.add_argument("--conflict", help="AI: note it contradicts another line (\"\" clears)")
+    group.add_argument("--answer", help="person: answer the line's question")
+    group.add_argument("--approve-line", action="store_true", help="person: approve it (applies a suggestion)")
+    group.add_argument("--reject-line", action="store_true", help="person: drop its suggestion, or the AI draft line")
+    group.add_argument("--still-true", action="store_true", help="it still matches its code (clears stale / recheck)")
+    group.add_argument("--delete-line", action="store_true",
+                       help="delete the line (an AI: drops its own branch edit on it, or the add edit LID)")
+
+
+def add_card(commands, kind, help_text, name=None):
+    parser = commands.add_parser(name or kind, help=help_text)
     app_args(parser, view_options=False)
     parser.add_argument("id", nargs="?", help="id (with --add: optional, else from the title)")
     parser.add_argument("--add", metavar="TITLE", help="a new one with this title")
@@ -616,17 +830,239 @@ def add_card(commands, kind, help_text):
     parser.add_argument("--set", nargs="+", metavar="KEY=VALUE",
                         help="title=, stage=, priority=, importance=, level=, parent=, text=, "
                              "links=A,B>C, links+=D, links-=A (empty value clears)")
-    parser.add_argument("--delete", action="store_true", help="delete it (children move up)")
-    parser.add_argument("--accept", action="store_true", help="accept its AI draft fields")
+    parser.add_argument("--delete", action="store_true",
+                        help="delete it, children move up (an AI: drops its own new-card edit; a memo: "
+                             "only an untouched AI draft)")
+    parser.add_argument("--accept", action="store_true",
+                        help="person: accept its AI draft fields (or approve its removal request)")
+    parser.add_argument("--keep", action="store_true", help="person: drop its removal request")
+    parser.add_argument("--suggest-remove", action="store_true",
+                        help="AI: ask a person to delete it (the card, or with --line-id the line), "
+                             "with --why: a remove edit in a branch (a memo: a request a person "
+                             "--accept s or --keep s)")
+    parser.add_argument("--why", help="AI: why (with --suggest or --suggest-remove), or where a new "
+                                      "--line comes from")
     parser.add_argument("--by", metavar="NAME",
                         help=f"write as this person (default: AI draft by {AI_AUTHOR})")
+    if kind != "memo":
+        parser.add_argument("--branch", metavar="ID|TITLE",
+                            help="AI: the Draft branch its change goes into (an id, or the title of a new "
+                                 "one; default: a new branch). A change to something an open branch "
+                                 "already edits always goes into that branch")
+    if KINDS[kind].has_lines:
+        add_line_args(parser)
     parser.set_defaults(run=run_card, kind=kind)
 
 
 def add_specs(commands):
     add_cards(commands, "spec", "the spec tree (the plan, as nested epics); search, filter "
               "(--stage, --priority, --importance) or sort it")
-    add_card(commands, "spec", "print one spec, or add / change / delete / accept one")
+    add_card(commands, "spec", "print one spec, or add / change / delete / accept one; its "
+             "behaviour lines with --line, --line-id ... (see `specs <app> --lines`)")
+    add_card(commands, "rule", "print one spec rule (true everywhere, written once), or add / "
+             "change one and its lines", name="spec-rule")
+    add_card(commands, "term", "print one glossary word (title = the word, text = its one meaning), "
+             "or add / change / accept one")
+
+
+# --- spec branches (DESIGN 7h): named sets of pending spec edits, merged by a person ---
+
+def branch_target(text):
+    """`card` or `card:l2` (a --build target) -> (card, line)."""
+    card, _, line = str(text).partition(":")
+    return card.strip(), line.strip()
+
+
+def run_branch_edits(args, branches, by, ai):
+    """The edit options of `branch <app> <id>`; prints what happened (True when one ran)."""
+    folder = args.folder or "specs"
+    links = [t.strip() for t in args.links.split(",") if t.strip()] if args.links is not None else None
+    one = lambda kind, **fields: branches.add_edit(args.id, kind, by, ai, folder=folder, **fields)
+    made = []
+    if args.change:
+        if not args.line_id or args.to is None:
+            raise AppError("--change CARD needs --line-id LID and --to \"WHEN x → y\"")
+        made.append(one("change", card=args.change, line=args.line_id, after=args.to, links=links))
+    elif args.remove:
+        if not args.line_id:
+            raise AppError("--remove CARD needs --line-id LID (or --remove-card CARD)")
+        made.append(one("remove", card=args.remove, line=args.line_id))
+    elif args.add:
+        if args.line is None:
+            raise AppError("--add CARD needs --line \"WHEN x → y\"")
+        made.append(one("add", card=args.add, after=args.line, links=links, after_line=args.after or "",
+                        why=args.why or ""))
+    elif args.build:
+        card, line = branch_target(args.build)
+        made += [one("build", card=card, line=line)] if line else branches.build_edits(args.id, folder, card, by, ai)
+    elif args.remove_card:
+        made.append(one("remove-card", card=args.remove_card))
+    elif args.change_card:
+        if args.to is None and args.text is None:
+            raise AppError("--change-card CARD needs --to \"New title\" and/or --text \"new why\"")
+        made.append(one("change-card", card=args.change_card, title=args.to or "", text=args.text or ""))
+    elif args.new_spec or args.new_rule or args.new_word:
+        folder = "specs" if args.new_spec else "rules" if args.new_rule else "glossary"
+        made.append(branches.add_edit(args.id, "new-card", by, ai, folder=folder,
+                                      title=args.new_spec or args.new_rule or args.new_word,
+                                      text=args.text or "", parent=args.parent or ""))
+    elif args.edit_id and (args.to is not None or links is not None or args.text is not None):
+        card_words = branches.edit_of(branches.get(args.id), args.edit_id).kind == "change-card"
+        branches.change_edit(args.id, args.edit_id, by, ai, after=None if card_words else args.to, links=links,
+                             title=args.to if card_words else None, text=args.text)
+        print(f"changed {args.edit_id} in {args.id} by {by}{' (AI draft)' if ai else ''}")
+        return True
+    elif args.approve_edit:
+        if ai:
+            raise AppError("only a person approves an edit: add --by NAME")
+        branches.approve_edit(args.id, args.approve_edit, by)
+        print(f"approved {args.approve_edit} in {args.id} by {by}")
+        return True
+    elif args.drop_edit:
+        print(f"dropped {', '.join(branches.drop_edit(args.id, args.drop_edit, ai))} from {args.id}")
+        return True
+    else:
+        return False
+    for edit in made:
+        print(f"{edit.id} {edit.kind} {edit.card}" + (f" {edit.line}" if edit.line else "")
+              + f" in {args.id} by {by}{' (AI draft)' if ai else ''}")
+    return True
+
+
+def merge_asker(args, app, graph, notes, ai):
+    """The person an AI's `--merge --asked C` merges for (None for a person's own merge)."""
+    if not ai:
+        if args.asked:
+            raise AppError("--asked is for an AI's merge; a person merges with --by NAME alone")
+        return None
+    if not args.asked:
+        raise AppError("only a person merges, or an AI when a person asked it to: --asked <their merge comment id> "
+                       "(Ask AI to merge, or `comment <app> branch:<id> \"Merge it\" --want merge --by NAME`)")
+    if args.anyway:
+        raise AppError("--anyway is the person's choice: an AI merges only a branch with nothing open")
+    return open_comments(app, graph, notes).merge_asker(args.asked, args.id)
+
+
+def run_branch(args):
+    app, graph, notes = open_app(args)
+    branches = SpecBranches(app.data, SpecPage(app, graph, notes))
+    by, ai = (args.by, False) if args.by else (AI_AUTHOR, True)
+    def person(what):
+        if ai:
+            raise AppError(f"only a person {what}: add --by NAME (an AI may start Draft branches and add edits)")
+    try:
+        if args.from_comment:
+            if not args.new:
+                raise AppError('--from-comment ID goes with --new "<title>" (the title of a new branch)')
+            branch, how, reply = branches.from_comment(open_comments(app, graph, notes), args.from_comment,
+                                                       args.new, by, ai, args.why or "")
+            return print(f"{'joined' if how == 'joined' else 'new'} branch {branch.id}{' (AI draft)' if ai and how == 'new' else ''}"
+                         f" for comment {args.from_comment}; replied [{reply['id']}] with the link. Add edits with "
+                         f"`branch {app.name} {branch.id} --change/--add/--remove/--change-card ...`")
+        if args.new:
+            branch = branches.create(args.new, args.why or "", by, ai)
+            return print(f"new branch {branch.id}{' (AI draft)' if ai else ''}: add edits with "
+                         f"`branch {app.name} {branch.id} --change/--add/--remove/--build ...`")
+        if args.batch:
+            ids = [i.strip() for i in (args.branches or "").split(",") if i.strip()]
+            batch = branches.make_batch(args.batch, ids, args.code or "none", by)
+            return print(f"batch {batch.id}: {', '.join(batch.branches)} (code: {batch.code})")
+        if args.brief:
+            return print(textout.format_batch_brief(app.name, branches, branches.get_batch(args.brief)))
+        if not args.id:
+            return print(textout.format_branches(app.name, branches.list_json()))
+        if run_branch_edits(args, branches, by, ai):
+            return
+        for flag, state, what in ((args.ready, "ready", "marks a branch Ready"), (args.draft, "draft", "moves a branch back to Draft"),
+                                  (args.close, "closed", "closes a branch")):
+            if flag:
+                person(what)
+                return print(f"{args.id} is {branches.set_state(args.id, state).state}")
+        if args.code_merged:
+            branches.set_code_merged(args.id, by)
+            return print(f"{args.id}: code marked as merged into main by {by}")
+        if args.merge:
+            asker = merge_asker(args, app, graph, notes, ai)
+            try:
+                branches.merge(args.id, asker or by, args.anyway, asked_in=args.asked or "")
+            except NeedsConfirm as error:
+                raise AppError(f"{args.id} is not complete:\n" + "\n".join(f"  - {w}" for w in error.warnings)
+                               + ("\nReply in the thread with what is left; the person decides." if asker
+                                  else "\nMerge anyway with --anyway.")) from error
+            if asker:
+                return print(f"merged {args.id} · by AI, as {asker} asked (comment {args.asked})")
+            return print(f"merged {args.id} by {by}: its edits are approved specs now")
+        if args.rebase:
+            person("rebases")
+            branches.rebase(args.id, args.edit_id)
+            return print(f"rebased {args.id} on main as it is now")
+        if args.code_worktree is not None or args.code_branch is not None:
+            code = {k: v for k, v in (("worktree", args.code_worktree), ("branch", args.code_branch)) if v is not None}
+            branch = branches.update(args.id, code={**branches.get(args.id).code, **code}, ai=ai)
+            return print(f"{args.id} code: {branch.code} [{branch.state}]")
+        if args.title or args.why:
+            branches.update(args.id, args.title, args.why, ai=ai)
+            return print(f"saved {args.id}")
+        print(textout.format_branch(app.name, branches.branch_json(args.id)))
+    except KeyError as error:
+        raise AppError(error.args[0]) from error
+    except ValueError as error:
+        raise AppError(str(error)) from error
+
+
+def add_branch(commands):
+    parser = commands.add_parser("branch", help="spec branches: named sets of pending spec edits "
+                                 "(add / change / remove / build lines, new or removed cards) that a person merges")
+    app_args(parser, view_options=False)
+    parser.add_argument("id", nargs="?", help="the branch (none: list them)")
+    parser.add_argument("--new", metavar="TITLE", help="start a Draft branch")
+    parser.add_argument("--from-comment", metavar="ID", help="with --new: for this comment on a spec, rule or "
+                        "word (joins the open branch that already edits it) and reply in its thread with the link")
+    parser.add_argument("--title", help="rename it")
+    parser.add_argument("--why", help="why it exists (with --new), or why an added line")
+    parser.add_argument("--folder", choices=("specs", "rules", "glossary"), help="where CARD is (default specs)")
+    group = parser.add_argument_group("edits (an AI's are drafts; only into Draft branches)")
+    group.add_argument("--change", metavar="CARD", help="change --line-id LID of CARD --to new words")
+    group.add_argument("--remove", metavar="CARD", help="remove --line-id LID of CARD")
+    group.add_argument("--add", metavar="CARD", help="add --line \"WHEN x → y\" to CARD [--after LID]")
+    group.add_argument("--build", metavar="CARD[:LID]", help="build an approved, unbuilt line as it is "
+                       "(CARD alone: every unbuilt line of it and its sub-specs)")
+    group.add_argument("--remove-card", metavar="CARD", help="remove a whole spec / rule / word")
+    group.add_argument("--change-card", metavar="CARD", help="change a spec's / rule's title (--to) and why "
+                       "(--text), or a word (--to) and its meaning (--text)")
+    group.add_argument("--new-spec", metavar="TITLE", help="a new spec [--parent ID] [--text WHY]")
+    group.add_argument("--new-rule", metavar="TITLE", help="a new rule [--text WHY]")
+    group.add_argument("--new-word", metavar="WORD", help="a new glossary word --text MEANING")
+    group.add_argument("--line-id", metavar="LID", help="the main line --change / --remove act on")
+    group.add_argument("--to", metavar="\"WHEN x → y\"", help="the new words (--change, --change-card's title, or --edit-id)")
+    group.add_argument("--line", metavar="\"WHEN x → y\"", help="the line --add adds")
+    group.add_argument("--after", metavar="LID", help="--add: put it after this main line")
+    group.add_argument("--links", metavar="A,B>C,D#f", help="the code that does the new line")
+    group.add_argument("--text", help="a new card's why / a word's meaning")
+    group.add_argument("--parent", help="a new spec's parent")
+    group.add_argument("--edit-id", metavar="EID", help="the edit --to / --links / --text / --rebase change")
+    group.add_argument("--approve-edit", metavar="EID", help="person: approve an AI's edit")
+    group.add_argument("--drop-edit", metavar="EID", help="take an edit out (an AI: only its own drafts)")
+    life = parser.add_argument_group("life cycle (person only, --by NAME): draft → ready → building → built → merged")
+    life.add_argument("--ready", action="store_true", help="OK it for building")
+    life.add_argument("--draft", action="store_true", help="back to Draft")
+    life.add_argument("--close", action="store_true", help="drop it without merging")
+    life.add_argument("--merge", action="store_true", help="approve and merge: its edits become the approved specs "
+                      "(an AI: only with --asked)")
+    life.add_argument("--asked", metavar="COMMENT", help="an AI's --merge: the person's open merge request "
+                      "(a `want: merge` comment on the branch or in a thread that links it); they approve the edits")
+    life.add_argument("--anyway", action="store_true", help="with --merge: merge although the branch is not complete (code not merged, lines not built, not Ready)")
+    life.add_argument("--code-merged", action="store_true", help="the linked code is merged into main (an AI sets this after merging the code branch)")
+    life.add_argument("--rebase", action="store_true", help="re-check its edits (or --edit-id) against main as it is now")
+    life.add_argument("--code-worktree", metavar="PATH", help="link the code worktree that builds it")
+    life.add_argument("--code-branch", metavar="NAME", help="link the git branch that builds it")
+    batch = parser.add_argument_group("batches (what an agent builds next, in order)")
+    batch.add_argument("--batch", metavar="NAME", help="make a batch of --branches a,b (Ready ones)")
+    batch.add_argument("--branches", metavar="A,B", help="the batch's branches, in order")
+    batch.add_argument("--code", choices=("one", "each", "none"), help="one worktree, one per branch, or none yet")
+    batch.add_argument("--brief", metavar="BATCH", help="print the batch as a brief for an AI")
+    parser.add_argument("--by", metavar="NAME", help=f"write as this person (default: AI draft by {AI_AUTHOR})")
+    parser.set_defaults(run=run_branch)
 
 
 def add_memos(commands):
@@ -643,7 +1079,7 @@ def comment_change(args, comments, by):
 
 
 def run_comment(args):
-    """Comment on a tour or a step (DESIGN 7d): new, --reply, --line, --resolve, --reopen."""
+    """Comment on any item (DESIGN 7d): new, --reply, --line, --want/--to, --resolve, --reopen."""
     app, graph, notes = open_app(args)
     tours = open_tours(app, graph, notes)
     by, ai = (args.by, False) if args.by else (AI_AUTHOR, True)
@@ -651,11 +1087,12 @@ def run_comment(args):
         if args.resolve or args.reopen:
             return print(comment_change(args, tours.comments, by))
         if not args.words or (not args.reply and len(args.words) != 2) or len(args.words) > 2:
-            raise AppError('usage: comment <app> <target> "<text>" [--line N] | '
-                           'comment <app> --reply ID "<text>" | comment <app> --resolve|--reopen ID')
+            raise AppError('usage: comment <app> <target> "<text>" [--line N] [--want remove|change '
+                           '--to "WHEN …"] | comment <app> --reply ID "<text>" | '
+                           'comment <app> --resolve|--reopen ID')
         target = tours.comment_target(args.words[0]) if len(args.words) == 2 else None
         comment = tours.comments.add(target, args.words[-1], by, ai, parent=args.reply,
-                                     line=args.line, quote=args.quote)
+                                     line=args.line, quote=args.quote, want=args.want, to=args.to)
         where = f" line {args.line}" if args.line else ""
         print(f"added [{comment['id']}] on {comment['target']}{where} as {by}"
               + (" (ai)" if ai else ""))
@@ -667,16 +1104,63 @@ def run_comment(args):
 
 def add_comment(commands):
     parser = commands.add_parser("comment", help="comment on a tour or a step (tour:<id>, "
-                                 "tour:<id>#<step N or key>), reply, resolve or reopen a thread")
+                                 "tour:<id>#<step N or key>), a spec, rule or word or one of "
+                                 "their lines (spec:<id>, spec:<id>#l3, rule:<id>, term:<id>), a "
+                                 "spec branch or an edit (branch:<id>#e1); reply, resolve or reopen")
     app_args(parser, view_options=False)
     parser.add_argument("words", nargs="*", help='<target> "<text>" (with --reply: just "<text>")')
     parser.add_argument("--reply", metavar="ID", help="reply to this comment's thread")
     parser.add_argument("--line", type=int, help="today's line number in the step's code")
     parser.add_argument("--quote", help="the words of the step text the comment is about")
+    parser.add_argument("--want", choices=WANTS, help="what the comment asks for (default note)")
+    parser.add_argument("--to", metavar="WORDS", help='with --want change: the new words, e.g. '
+                        '"WHEN you tap Reset → time goes back"')
     parser.add_argument("--resolve", metavar="ID", help="resolve the thread of this comment")
     parser.add_argument("--reopen", metavar="ID", help="reopen the thread of this comment")
     parser.add_argument("--by", help="author name (default: claude, marked as AI)")
     parser.set_defaults(run=run_comment)
+
+
+def print_comments(app, store, where, by, state, ai=False):
+    """The one comment listing (`comments`, `tour --comments`): threads under WHERE words."""
+    try:
+        prefix = store_target(store, where_prefix(where))
+        data = store.select(prefix, by, state, ai)
+    except ValueError as error:
+        raise AppError(str(error)) from error
+    label = " ".join(w for w in where if not w.startswith("@")) + (" · by " + ", ".join(by) if by else "")
+    print(textout.format_comments(app.name, data, label.strip(" ·"), areas=not where))
+
+
+def store_target(store, prefix):
+    """A WHERE prefix with a kind's own short forms (a tour's `#<step N>` = its step key)."""
+    kind = prefix.partition(":")[0]
+    owner = store.owner(kind) if prefix.partition(":")[2] and kind in store.kinds else None
+    return owner.comment_target(prefix) if hasattr(owner, "comment_target") else prefix
+
+
+def run_comments(args):
+    """`comments <app> [WHERE] [--by NAME] [--ai] [--all|--resolved]` (DESIGN 7d)."""
+    app, graph, notes = open_app(args)
+    state = "all" if args.all else "resolved" if args.resolved else "open"
+    print_comments(app, open_comments(app, graph, notes), args.where, args.by or (), state, args.ai)
+
+
+def add_comments(commands):
+    parser = commands.add_parser("comments", help="list comment threads, every kind (open, "
+                                 "grouped: for the AI, waits for a person); filter by area, item "
+                                 "or author")
+    app_args(parser, view_options=False)
+    parser.add_argument("where", nargs="*", help="an area (specs, rules, glossary, tours, "
+                        "branches), an item (spec <id> [l2], rule <id>, term <word id>, tour <id> "
+                        "[step N], branch <id> [e1]), a target (spec:<id>#l2) or a pasted @ref")
+    parser.add_argument("--by", action="append", metavar="NAME", help="threads with a comment by "
+                        "this person (any case; repeat for more)")
+    parser.add_argument("--ai", action="store_true", help="also threads an AI started")
+    state = parser.add_mutually_exclusive_group()
+    state.add_argument("--all", action="store_true", help="resolved threads too")
+    state.add_argument("--resolved", action="store_true", help="only resolved threads")
+    parser.set_defaults(run=run_comments)
 
 
 # --- reading commands: outline, find, impact, brief ---
@@ -1027,6 +1511,25 @@ def add_tests(commands):
     parser.set_defaults(run=run_tests)
 
 
+def run_diff(args):
+    app = find_app(args.app, args.data)
+    repo = args.repo or (None if args.branch else os.getcwd())  # no branch given: the current worktree
+    print(textout.format_branch_diff(compare_branch(app, repo, args.branch, args.base, args.against_now), args.all))
+
+
+def add_diff(commands):
+    parser = commands.add_parser("diff", help="how a code branch's structure differs from main: classes, "
+                                 "links, spec lines whose code changed, tests")
+    app_args(parser, view_options=False)
+    parser.add_argument("--branch", metavar="NAME", help="a branch checked out in a worktree of the repo "
+                        "(default: the worktree you are in, or --repo)")
+    parser.add_argument("--base", default="main", metavar="NAME", help="the branch to compare with (default main)")
+    parser.add_argument("--against-now", action="store_true", help="compare with the base as it is now "
+                        "(default: as it was where the branch split off, so only the branch's own changes)")
+    parser.add_argument("--all", action="store_true", help="every row and member (default: the first few)")
+    parser.set_defaults(run=run_diff)
+
+
 def run_unresolved_names(args, app, graph, notes):
     only_id = resolve_class(graph, notes, args.names) if args.names else None
     short_name = title_namer(graph, notes)
@@ -1093,9 +1596,11 @@ def run_warnings(args):
                                   title_namer(graph, notes)))
     for line in textout.outside_lines(graph.stack, args.all):
         print(line)
+    for line in textout.internal_lines(internal_deps(graph, notes)):
+        print(line)
     tours = open_tours(app, graph, notes)
-    for line in textout.tour_warning_lines(tours.stale_steps(), tours.lost_steps(),
-                                           tours.comments.lost("tour:")):
+    for line in textout.tour_warning_lines(tours.stale_steps(), tours.lost_steps()) \
+            + textout.lost_comment_lines(tours.comments.lost()):
         print(line)
     for kind in KINDS:
         for card_id, problem in open_cards(app, graph, notes, kind).all_problems():
@@ -1585,6 +2090,27 @@ def add_rescan(commands):
     parser.set_defaults(run=run_rescan)
 
 
+def run_sync(args):
+    from .datasync import conflict_steps, sync_now
+    app = find_app(args.app) if args.app else None
+    result, folder = sync_now(app)
+    if result.state == "conflict":
+        print(conflict_steps(folder, result.files))
+        sys.exit(1)
+    if result.state != "synced":
+        print(result.text or "nothing to sync")
+        sys.exit(1 if result.state == "note" else 0)
+    print(f"synced: {result.text}")
+
+
+def add_sync(commands):
+    parser = commands.add_parser("sync", help="commit and push an app's data folder (default: the whole "
+                                 "data home) by hand: add, commit, pull --rebase, push; what the viewer's "
+                                 "auto-sync (user setting `auto_sync`) does after a save")
+    parser.add_argument("app", nargs="?", help="registered name: the git repo holding its data")
+    parser.set_defaults(run=run_sync)
+
+
 def run_remove(args):
     result = remove_app(args.app, delete_data=args.delete_data, delete_notes=args.delete_notes)
     print(f"removed {result['removed']} from the list")
@@ -1663,10 +2189,10 @@ def build_parser():
     parser.add_argument("--version", action="version", version=f"coderstanding {version()}")
     commands = parser.add_subparsers(dest="command", required=True)
     for add in (add_scan, add_add, add_settings, add_graph, add_zoom, add_node, add_view,
-                add_specs, add_memos, add_tours, add_tour, add_comment, add_outline, add_setup, add_read, add_ref, add_find, add_impact,
+                add_specs, add_branch, add_memos, add_tours, add_tour, add_comment, add_comments, add_outline, add_setup, add_read, add_ref, add_find, add_impact,
                 add_uses, add_env, add_dupes, add_hotspots, add_progress,
-                add_brief, add_tests,
-                add_warnings, add_diagnose, add_rules, add_curate, add_plan, add_set, add_fields, add_serve, add_rescan,
+                add_brief, add_tests, add_diff,
+                add_warnings, add_diagnose, add_rules, add_curate, add_plan, add_set, add_fields, add_serve, add_rescan, add_sync,
                 add_remove, add_rename, add_privacy, *SETUP_COMMANDS):
         add(commands)
     return parser

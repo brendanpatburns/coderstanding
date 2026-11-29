@@ -171,15 +171,15 @@ def test_cli_comment_commands(repo, monkeypatch, capsys, tmp_path):
     assert "as claude (ai)" in capsys.readouterr().out
     main(["tour", "app", "walk", "--no-code"])
     assert "1. Hits {Player#hit} (1 open comment)" in capsys.readouterr().out
-    main(["tour", "app", "walk", "--comments"])
+    main(["tour", "app", "walk", "--comments"])  # = `comments app tour walk`
     text = capsys.readouterr().out.splitlines()
-    assert text[0] == "app tour walk comments: 1 open"
-    assert text[1] == f"[{first}] step 1 Hits m.py:3 ana: Explain hp"
-    assert text[2].startswith("  [") and text[2].endswith("claude (ai): Added a sentence.")
+    assert text[0] == "app comments · tour walk: 1 open (1 waits for a person)"  # the AI replied last
+    assert text[1:3] == ["Waits for a person", f'[{first}] note  tour walk step 1 "Hits" m.py:3  ana, just now: Explain hp']
+    assert text[3].startswith("  [") and text[3].endswith("claude (ai), just now: Added a sentence.")
     main(["comment", "app", "--resolve", first])
     assert "resolved the thread" in capsys.readouterr().out
     main(["tour", "app", "walk", "--comments"])
-    assert capsys.readouterr().out.strip() == "app tour walk comments: 0 open, 1 resolved (--all lists them)"
+    assert capsys.readouterr().out.strip().splitlines() == ["app comments · tour walk: 0 open, 1 resolved", "(1 resolved: --all)"]
     main(["tour", "app", "walk", "--comments", "--all"])
     assert "(resolved by claude)" in capsys.readouterr().out
     main(["comment", "app", "--reopen", first])

@@ -131,9 +131,9 @@ def test_listing_is_just_the_apps_and_sync_is_gone(local):
     assert send(base, "/api/sync", method="GET")[0] == 404  # no such route
 
 
-def test_serve_cli_has_no_hosted_or_sync_options():
+def test_serve_cli_has_no_hosted_or_sync_options():  # (`coderstanding sync` is the data-folder git sync, DESIGN 7f)
     args = build_parser().parse_args(["serve", "--allow-origin", "https://x.example"])
     assert args.allow_origin == "https://x.example"
-    for gone in (["serve", "--read-only"], ["serve", "--no-sync"], ["sync"]):
+    for gone in (["serve", "--read-only"], ["serve", "--no-sync"]):
         with pytest.raises(SystemExit):
             build_parser().parse_args(gone)
